@@ -23,10 +23,6 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)).data.active == true;
     }
 
-    function companyHasData(companyId) {
-      return exists(/databases/$(database)/documents/companies/$(companyId)/data/main);
-    }
-
     match /companyMemberships/{userId} {
       allow read: if isSignedIn()
         && (request.auth.uid == userId || managesCompanyUsers(resource.data.companyId));
@@ -37,7 +33,7 @@ service cloud.firestore {
         && request.resource.data.canManageUsers is bool
         && (!request.resource.data.keys().hasAny(['usuario']) || request.resource.data.usuario is string)
         && (managesCompanyUsers(request.resource.data.companyId)
-          || (isPlatformAdmin() && companyHasData(request.resource.data.companyId)));
+          || isPlatformAdmin());
       allow update: if managesCompanyUsers(resource.data.companyId)
         && request.resource.data.companyId == resource.data.companyId
         && request.resource.data.canManageUsers == resource.data.canManageUsers
@@ -63,7 +59,6 @@ service cloud.firestore {
     match /companies/{companyId}/team/{userId} {
       allow read: if belongsToCompany(companyId);
       allow create: if isPlatformAdmin()
-        && companyHasData(companyId)
         && request.resource.data.keys().hasOnly(['id', 'name', 'username', 'email', 'role', 'initials', 'tone', 'status', 'authUid'])
         && request.resource.data.keys().hasAll(['id', 'name', 'username', 'email', 'role', 'initials', 'tone', 'status', 'authUid'])
         && request.resource.data.authUid == userId

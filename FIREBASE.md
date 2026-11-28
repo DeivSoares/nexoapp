@@ -47,7 +47,7 @@ Para permitir que somente o login `deivison` crie usuários vinculados a outras 
 3. No documento, adicione `active` como booleano `true`.
 4. Publique as regras atualizadas de [`firestore.rules`](./firestore.rules) e a versão atualizada do app.
 
-As regras não permitem que o app crie ou altere documentos `platformAdmins`; essa concessão deve ser feita pelo Console. O formulário de `deivison` exibirá o campo **ID da empresa de destino**. O ID deve existir como `companyMemberships/{UID}.companyId` e a empresa precisa ter `companies/{companyId}/data/main` inicializado. Administradores comuns continuam criando usuários somente na própria empresa.
+As regras não permitem que o app crie ou altere documentos `platformAdmins`; essa concessão deve ser feita pelo Console. O formulário de `deivison` exibirá o campo **ID da empresa de destino**. Informe o identificador desejado para a empresa; `deivison` pode criar o primeiro usuário antes de existir qualquer documento dessa empresa. No primeiro login desse usuário, o app inicializa `companies/{companyId}/data/main`. Se ele precisar gerenciar a equipe, escolha a função **Administrador**. Administradores comuns continuam criando usuários somente na própria empresa.
 
 Essa permissão global não concede acesso aos clientes, financeiro ou serviços das outras empresas. O usuário criado por `deivison` é salvo em `companies/{companyId}/team/{UID}` e seu vínculo em `companyMemberships/{UID}`; os membros da empresa podem ver esse usuário na aba Equipe. Depois da criação, administradores dessa empresa podem removê-lo pelo app.
 
