@@ -14,7 +14,7 @@ O Ascend autentica por usuário e senha usando diretamente o Firebase Authentica
    npx firebase-tools deploy --only firestore:rules --project ID_DO_PROJETO
    ```
 
-   O arquivo [`firebase.json`](./firebase.json) aponta a CLI para as regras corretas. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros. O acesso global para criar usuários é concedido separadamente por UID em `platformAdmins`; ele não libera os dados comerciais de outras empresas. Cada conta também pode alterar somente sua própria URL de foto (`photoUrl`).
+   O arquivo [`firebase.json`](./firebase.json) aponta a CLI para as regras corretas. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros. O acesso global para criar usuários é concedido separadamente por UID em `platformAdmins`; ele não libera os dados comerciais de outras empresas. Cada conta pode alterar apenas os próprios dados de perfil permitidos pelas regras.
 5. Em **Configurações do projeto → Seus apps**, registre um app Web.
 6. Copie a configuração do app Web para `.env.local`. O projeto atual tem um exemplo em `.env.example`; confirme que o `projectId` corresponde ao projeto desejado.
 
@@ -75,7 +75,15 @@ Clientes e Financeiro compartilham os mesmos dados da empresa. A mensalidade do 
 
 No Sidebar, o Ascend exibe o nome registrado para a pessoa na aba Equipe ou o campo `usuario` do vínculo `companyMemberships/{UID}`. A função da pessoa é exibida como privilégio; se não houver registro de equipe, o app usa **Administrador** quando `canManageUsers` for `true` e **Membro** nos demais casos. Para uma conta vinculada manualmente, preencha `usuario` com o nome que deseja exibir.
 
-Clique no nome ou no avatar do Sidebar para informar uma URL pública da imagem. O valor é salvo no campo `photoUrl` do vínculo daquela conta; deixe o campo vazio para remover a foto. Use uma URL direta `http://` ou `https://` com no máximo 2048 caracteres. Para aplicar esta edição em um projeto já configurado, publique também as regras atualizadas de [`firestore.rules`](./firestore.rules) no Console do Firebase e publique a nova versão do app.
+Clique no avatar do Sidebar para informar uma URL pública da imagem. O valor é salvo no campo `photoUrl` do vínculo daquela conta; deixe o campo vazio para remover a foto. Use uma URL direta `http://` ou `https://` com no máximo 2048 caracteres. Clique no nome para editar os dados da conta. Para aplicar estas edições em um projeto já configurado, publique também as regras atualizadas de [`firestore.rules`](./firestore.rules) no Console do Firebase e publique a nova versão do app.
+
+### Editar a equipe e a própria conta
+
+Administradores da empresa podem abrir **Equipe → Editar pessoa** para alterar o nome e a função de qualquer membro vinculado à própria empresa, inclusive a própria conta. A função atualiza junto a permissão `canManageUsers`; a tela impede remover o último administrador. Essa edição não permite trocar o login ou a senha de outra pessoa.
+
+Cada pessoa pode abrir o próprio perfil pelo nome no Sidebar para alterar seu nome e usuário de acesso. A troca do usuário exige confirmar a senha atual e altera o login técnico no Firebase Authentication e o perfil no Firestore. Se o Firestore negar a gravação após a troca, o app tenta restaurar o login anterior; se a restauração também falhar, entre com o novo usuário informado na mensagem e peça ao administrador para conferir as regras e o perfil.
+
+Em **Meu perfil → Trocar senha**, a própria pessoa confirma a senha atual, informa a nova senha e a confirmação. A nova senha precisa ter ao menos 6 caracteres. O Ascend não permite que um administrador altere a senha de outra conta; esse fluxo não depende de Cloud Functions ou do plano Blaze. A senha atual e a nova senha são usadas somente pelo Firebase Authentication e nunca são salvas no Firestore.
 
 ### Contas que já existiam
 

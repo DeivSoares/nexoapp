@@ -7,6 +7,7 @@ export function getUserProfile(user, data, membership) {
 
   return {
     name: label,
+    username: teamMember?.username || accountUsername || "",
     privilege: teamMember?.role?.trim() || (membership?.canManageUsers ? "Administrador" : "Membro"),
     photoUrl: membership?.photoUrl || "",
     initials: label.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("") || "U",

@@ -5,11 +5,12 @@ import { getUserProfile, validateProfilePhotoUrl } from "./profile.js";
 test("uses the team name and privilege for the signed-in member", () => {
   const profile = getUserProfile(
     { uid: "uid-1", email: "maria@project.firebaseapp.com" },
-    { team: [{ authUid: "uid-1", name: "Maria Silva", role: "Financeiro" }] },
+    { team: [{ authUid: "uid-1", name: "Maria Silva", username: "maria.silva", role: "Financeiro" }] },
     { canManageUsers: false },
   );
 
   assert.equal(profile.name, "Maria Silva");
+  assert.equal(profile.username, "maria.silva");
   assert.equal(profile.privilege, "Financeiro");
   assert.equal(profile.initials, "MS");
 });

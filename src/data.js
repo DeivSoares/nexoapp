@@ -92,6 +92,24 @@ export async function deleteTeamMemberAccount(uid, memberUid, update) {
   }
 }
 
+export async function updateTeamMemberAccount(uid, memberUid, changes, fallbackMember) {
+  const { updateCloudTeamMember } = await import("./cloudData.js");
+  try {
+    return await updateCloudTeamMember(uid, memberUid, changes, fallbackMember, validateData);
+  } catch (error) {
+    throw getCloudDataError(error, "edição do membro");
+  }
+}
+
+export async function updateOwnAccount(uid, changes, fallbackMember) {
+  const { updateCloudOwnAccount } = await import("./cloudData.js");
+  try {
+    return await updateCloudOwnAccount(uid, changes, fallbackMember, validateData);
+  } catch (error) {
+    throw getCloudDataError(error, "atualização do perfil");
+  }
+}
+
 export async function createService(uid, service) {
   const { createCloudService } = await import("./cloudData.js");
   try {
@@ -142,15 +160,21 @@ function getCloudDataError(error, operation = "esta operação") {
   if (error?.code === "auth/email-already-in-use") {
     return new Error("Esse nome de usuário já está cadastrado no Firebase. Escolha outro.");
   }
+  if (error?.code === "auth/wrong-password" || error?.code === "auth/invalid-credential") {
+    return new Error("A senha atual está incorreta.");
+  }
+  if (error?.code === "auth/requires-recent-login") {
+    return new Error("Confirme sua senha atual novamente para continuar.");
+  }
   if (error?.code === "auth/weak-password") {
-    return new Error("A senha inicial deve ter pelo menos 6 caracteres.");
+    return new Error("A nova senha deve ter pelo menos 6 caracteres.");
   }
   if (error?.code === "auth/operation-not-allowed") {
     return new Error("Ative o método E-mail/senha em Authentication > Sign-in method no Firebase Console.");
   }
   if (error?.code === "permission-denied" || error?.code === "firestore/permission-denied") {
     return new Error(
-      `O Firestore negou a ${operation}. Confirme se as regras atuais de firestore.rules foram publicadas no mesmo projeto e se seu vínculo tem active=true e canManageUsers=true.`,
+      `O Firestore negou a ${operation}. Confirme se as regras atuais de firestore.rules foram publicadas no mesmo projeto, se sua conta está ativa e se você tem autorização para essa operação.`,
       { cause: error },
     );
   }

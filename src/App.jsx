@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
+import { EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signOut, updateEmail, updatePassword } from "firebase/auth";
 import { firebaseAuth, firebaseConfigured } from "./firebase.js";
 import {
   createId,
@@ -32,11 +32,14 @@ import {
   syncClientRenewalStatuses,
   subscribeData,
   updateData,
+  updateOwnAccount,
   updateProfilePhoto,
   updateService,
+  updateTeamMemberAccount,
   withClientContracts,
 } from "./data.js";
 import { getUserProfile, validateProfilePhotoUrl } from "./profile.js";
+import { usernameToFirebaseEmail } from "./auth.js";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
@@ -44,6 +47,19 @@ const themeStorageKey = "ascend-theme";
 const legacyThemeStorageKey = "nexo-theme";
 const PAGE_FADE_OUT_DURATION = 150;
 const PAGE_FADE_IN_DURATION = 220;
+
+function getAccountAuthError(error) {
+  const messages = {
+    "auth/invalid-credential": "A senha atual está incorreta.",
+    "auth/wrong-password": "A senha atual está incorreta.",
+    "auth/email-already-in-use": "Esse nome de usuário já está cadastrado. Escolha outro.",
+    "auth/weak-password": "A nova senha deve ter pelo menos 6 caracteres.",
+    "auth/requires-recent-login": "Confirme sua senha atual novamente para continuar.",
+    "auth/invalid-email": "O nome de usuário informado não é válido.",
+    "auth/too-many-requests": "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+  };
+  return new Error(messages[error?.code] || error?.message || "Não foi possível atualizar sua conta.", { cause: error });
+}
 
 const pages = {
   overview: "Visão geral",
@@ -189,13 +205,13 @@ function DataTable({ children, columns }) {
   );
 }
 
-function Field({ label, name, type = "text", choices, full = false, placeholder, defaultValue, onChange, min, minLength, step, required = true, disabled = false }) {
+function Field({ label, name, type = "text", choices, full = false, placeholder, defaultValue, onChange, min, minLength, step, required = true, disabled = false, autoComplete }) {
   return (
     <div className={`form-field${full ? " full" : ""}`}>
       <label htmlFor={`field-${name}`}>{label}</label>
       {choices
         ? <select id={`field-${name}`} name={name} required={required} disabled={disabled} defaultValue={defaultValue ?? (typeof choices[0] === "string" ? choices[0] : choices[0]?.value)} onChange={onChange}>{choices.map((choice) => typeof choice === "string" ? <option key={choice} value={choice}>{choice}</option> : <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>)}</select>
-        : <input id={`field-${name}`} name={name} type={type} required={required} disabled={disabled} min={min} minLength={minLength} step={step} defaultValue={defaultValue} placeholder={placeholder} />}
+        : <input id={`field-${name}`} name={name} type={type} required={required} disabled={disabled} min={min} minLength={minLength} step={step} defaultValue={defaultValue} placeholder={placeholder} autoComplete={autoComplete} />}
     </div>
   );
 }
@@ -657,7 +673,172 @@ function ServicesPage({ data, search, onNew, onEdit, onDelete, onToggle }) {
   );
 }
 
-function TeamPage({ data, search, onNew, onDelete }) {
+function MemberEditDialog({ member, onClose, onSave }) {
+  const dialogRef = useRef(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+    dialog.showModal();
+    dialog.querySelector("input")?.focus();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+      await onSave({ name: values.name, role: values.role });
+    } catch (saveError) {
+      setError(saveError.message || "Não foi possível atualizar o membro.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog className="app-dialog" ref={dialogRef} aria-labelledby="member-edit-title" onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <form className="dialog-card" onSubmit={handleSubmit}>
+        <div className="dialog-heading">
+          <div><span className="eyebrow">EQUIPE</span><h2 id="member-edit-title">Editar pessoa</h2></div>
+          <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label="Fechar">×</button>
+        </div>
+        <div className="dialog-fields">
+          <Field label="Nome" name="name" full defaultValue={member.name} />
+          <Field label="Nível de acesso" name="role" full choices={["Administrador", "Financeiro", "Operações", "Leitura", "Membro"]} defaultValue={member.role} />
+        </div>
+        <p className="security-note">A alteração do nível de acesso atualiza a permissão de gerenciamento de usuários desta conta.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button className="button button-secondary" type="button" onClick={onClose} disabled={saving}>Cancelar</button>
+          <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Salvando..." : "Salvar alterações"}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+function AccountDialog({ profile, canManageUsers, onClose, onSave, onChangePassword }) {
+  const dialogRef = useRef(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+    dialog.showModal();
+    dialog.querySelector("input")?.focus();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+      await onSave(values);
+    } catch (saveError) {
+      setError(saveError.message || "Não foi possível atualizar seu perfil.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog className="app-dialog" ref={dialogRef} aria-labelledby="account-dialog-title" onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <form className="dialog-card" onSubmit={handleSubmit}>
+        <div className="dialog-heading">
+          <div><span className="eyebrow">MEU PERFIL</span><h2 id="account-dialog-title">Dados da conta</h2></div>
+          <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label="Fechar">×</button>
+        </div>
+        <div className="dialog-fields">
+          <Field label="Nome" name="name" full defaultValue={profile.name} />
+          <Field label="Usuário de acesso" name="username" full defaultValue={profile.username} />
+          {canManageUsers && <Field label="Nível de acesso" name="role" full choices={["Administrador", "Financeiro", "Operações", "Leitura", "Membro"]} defaultValue={profile.privilege} />}
+          <Field label="Senha atual (necessária para trocar o usuário)" name="currentPassword" type="password" full required={false} autoComplete="current-password" />
+        </div>
+        <p className="security-note">Seu usuário é também seu login. Para alterá-lo, confirme sua senha atual. A senha nunca é salva no Firestore.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button className="button button-secondary" type="button" onClick={onChangePassword} disabled={saving}>Trocar senha</button>
+          <button className="button button-secondary" type="button" onClick={onClose} disabled={saving}>Cancelar</button>
+          <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Salvando..." : "Salvar perfil"}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+function PasswordDialog({ onClose, onSave }) {
+  const dialogRef = useRef(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+    dialog.showModal();
+    dialog.querySelector("input")?.focus();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    if (values.newPassword.length < 6) {
+      setError("A nova senha deve ter pelo menos 6 caracteres.");
+      return;
+    }
+    if (values.newPassword !== values.confirmPassword) {
+      setError("A confirmação não corresponde à nova senha.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(values.currentPassword, values.newPassword);
+    } catch (saveError) {
+      setError(saveError.message || "Não foi possível alterar a senha.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog className="app-dialog" ref={dialogRef} aria-labelledby="password-dialog-title" onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <form className="dialog-card" onSubmit={handleSubmit}>
+        <div className="dialog-heading">
+          <div><span className="eyebrow">SEGURANÇA</span><h2 id="password-dialog-title">Trocar senha</h2></div>
+          <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label="Fechar">×</button>
+        </div>
+        <div className="dialog-fields">
+          <Field label="Senha atual" name="currentPassword" type="password" full autoComplete="current-password" />
+          <Field label="Nova senha" name="newPassword" type="password" minLength="6" full autoComplete="new-password" />
+          <Field label="Confirme a nova senha" name="confirmPassword" type="password" minLength="6" full autoComplete="new-password" />
+        </div>
+        <p className="security-note">Sua identidade será confirmada com a senha atual. A senha nova deve ter no mínimo 6 caracteres.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button className="button button-secondary" type="button" onClick={onClose} disabled={saving}>Cancelar</button>
+          <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Atualizando..." : "Trocar senha"}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+function TeamPage({ data, search, onNew, onDelete, onEdit, canManageUsers }) {
   const members = data.team.filter((person) => [person.name, person.username, person.email, person.role, person.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
   return (
     <>
@@ -671,7 +852,7 @@ function TeamPage({ data, search, onNew, onDelete }) {
       <section className="panel table-panel">
         <div className="panel-heading"><div><h2>Membros da equipe</h2><p>Os acessos são organizados por função</p></div></div>
         <DataTable columns={["PESSOA", "USUÁRIO", "E-MAIL DE CONTATO", "NÍVEL DE ACESSO", "STATUS", "AÇÕES"]}>
-          {members.map((person) => <tr key={person.id}><td><PersonCell person={person} subtitle={person.role} tone={person.tone} /></td><td>{person.username ? `@${person.username}` : "—"}</td><td>{person.email || "—"}</td><td><span className="role-pill">{person.role}</span></td><td><Status value={person.status} /></td><td><button className="row-action" type="button" onClick={() => onDelete(person)} aria-label={`Remover ${person.name}`}>×</button></td></tr>)}
+          {members.map((person) => <tr key={person.id}><td><PersonCell person={person} subtitle={person.role} tone={person.tone} /></td><td>{person.username ? `@${person.username}` : "—"}</td><td>{person.email || "—"}</td><td><span className="role-pill">{person.role}</span></td><td><Status value={person.status} /></td><td><div className="row-actions">{canManageUsers && person.authUid && <button className="row-action" type="button" onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title="Editar pessoa">✎</button>}<button className="row-action" type="button" onClick={() => onDelete(person)} aria-label={`Remover ${person.name}`}>×</button></div></td></tr>)}
           {!members.length && <tr><td colSpan="6" className="empty-state">{data.team.length ? "Nenhuma pessoa encontrada." : "Adicione o primeiro membro da equipe."}</td></tr>}
         </DataTable>
       </section>
@@ -695,6 +876,9 @@ export default function App() {
   const [viewingClientId, setViewingClientId] = useState(null);
   const [editingService, setEditingService] = useState(null);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [accountDialogOpen, setAccountDialogOpen] = useState(false);
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState(null);
   const [toast, setToast] = useState("");
   const [storageError, setStorageError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1128,6 +1312,115 @@ export default function App() {
     setToast(photoUrl ? "Foto de perfil atualizada." : "Foto de perfil removida.");
   }
 
+  function getCurrentTeamMember() {
+    return dataRef.current?.team.find((member) => member.authUid === user.uid) || {
+      id: `account-${user.uid}`,
+      name: profile.name,
+      username: profile.username,
+      email: "",
+      role: membership?.canManageUsers ? "Administrador" : profile.privilege,
+      initials: profile.initials,
+      tone: "avatar-blue",
+      status: "Ativo",
+      authUid: user.uid,
+    };
+  }
+
+  function saveUpdatedMember(updatedMember) {
+    const currentData = dataRef.current;
+    if (!currentData) return;
+    const found = currentData.team.some((member) => member.authUid === updatedMember.authUid);
+    const team = found
+      ? currentData.team.map((member) => member.authUid === updatedMember.authUid ? updatedMember : member)
+      : [...currentData.team, updatedMember];
+    const next = { ...currentData, team };
+    dataRef.current = next;
+    setData(next);
+  }
+
+  async function handleTeamMemberSave(changes) {
+    const member = editingMember;
+    if (!member?.authUid) throw new Error("Este usuário não tem um vínculo Firebase que possa ser editado.");
+    if (member.role === "Administrador" && changes.role !== "Administrador"
+      && data.team.filter((person) => person.role === "Administrador").length === 1) {
+      throw new Error("Mantenha pelo menos uma pessoa administradora na empresa.");
+    }
+
+    await writeQueueRef.current;
+    const result = await updateTeamMemberAccount(user.uid, member.authUid, changes, member);
+    saveUpdatedMember(result.member);
+    if (member.authUid === user.uid) setMembership(result.membership);
+    setEditingMember(null);
+    setToast(`Os dados de ${result.member.name} foram atualizados.`);
+  }
+
+  async function handleAccountSave(values) {
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser?.email) throw new Error("Não foi possível identificar o e-mail desta conta no Firebase.");
+
+    const normalizedUsername = String(values.username || "").trim().toLocaleLowerCase("en-US");
+    const requestedRole = String(values.role || "");
+    if (requestedRole && membership?.canManageUsers !== true) {
+      throw new Error("Somente administradores ativos podem alterar a função de um usuário.");
+    }
+    const listedAdministrators = data.team.filter((person) => person.role === "Administrador").length;
+    const currentAdministratorCount = listedAdministrators
+      + (profile.privilege === "Administrador" && !data.team.some((person) => person.authUid === user.uid) ? 1 : 0);
+    if (requestedRole && requestedRole !== "Administrador" && profile.privilege === "Administrador"
+      && currentAdministratorCount === 1) {
+      throw new Error("Mantenha pelo menos uma pessoa administradora na empresa.");
+    }
+    const nextEmail = usernameToFirebaseEmail(normalizedUsername, import.meta.env.VITE_FIREBASE_PROJECT_ID);
+    const emailChanged = nextEmail !== currentUser.email;
+    const oldEmail = currentUser.email;
+    if (emailChanged && !values.currentPassword) {
+      throw new Error("Informe sua senha atual para trocar o usuário de acesso.");
+    }
+    if (emailChanged) {
+      try {
+        await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(oldEmail, values.currentPassword));
+        await updateEmail(currentUser, nextEmail);
+      } catch (error) {
+        throw getAccountAuthError(error);
+      }
+    }
+
+    try {
+      const result = await updateOwnAccount(user.uid, {
+        name: String(values.name || "").trim(),
+        username: normalizedUsername,
+        ...(requestedRole ? { role: requestedRole } : {}),
+      }, getCurrentTeamMember());
+      saveUpdatedMember(result.member);
+      setMembership(result.membership);
+      setAccountDialogOpen(false);
+      setToast(emailChanged ? `Perfil atualizado. Seu novo usuário de acesso é @${normalizedUsername}.` : "Perfil atualizado.");
+    } catch (error) {
+      if (emailChanged) {
+        try {
+          await updateEmail(currentUser, oldEmail);
+        } catch (rollbackError) {
+          console.error("Não foi possível restaurar o login após falha ao salvar o perfil.", rollbackError);
+          throw new Error(`O login do Firebase mudou para @${normalizedUsername}, mas o perfil não foi salvo no Firestore e a restauração falhou. Entre usando @${normalizedUsername} e peça ao administrador para conferir seu perfil.`, { cause: error });
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function handlePasswordSave(currentPassword, newPassword) {
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser?.email) throw new Error("Não foi possível identificar esta conta no Firebase.");
+    try {
+      await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(currentUser.email, currentPassword));
+      await updatePassword(currentUser, newPassword);
+    } catch (error) {
+      throw getAccountAuthError(error);
+    }
+    setPasswordDialogOpen(false);
+    setToast("Sua senha foi alterada.");
+  }
+
   const profile = useMemo(() => getUserProfile(user, data, membership), [user, data, membership]);
   const viewingClient = data?.clients.find((client) => client.id === viewingClientId);
 
@@ -1163,7 +1456,7 @@ export default function App() {
           <div className="help-card"><span className="help-icon" aria-hidden="true">✳</span><strong>Organize sua operação</strong><p>Clientes, serviços e financeiro em um só lugar.</p></div>
           <div className="profile">
             <button className="profile-edit-button" type="button" onClick={() => setProfileDialogOpen(true)} aria-label="Alterar foto de perfil" title="Alterar foto de perfil"><ProfileAvatar profile={profile} /></button>
-            <button className="profile-copy profile-details-button" type="button" onClick={() => setProfileDialogOpen(true)} aria-label="Alterar foto de perfil"><strong>{profile.name}</strong><small>{profile.privilege}</small></button>
+            <button className="profile-copy profile-details-button" type="button" onClick={() => setAccountDialogOpen(true)} aria-label="Editar meu perfil"><strong>{profile.name}</strong><small>{profile.privilege}</small></button>
             <button className="logout-button" type="button" disabled={loggingOut} onClick={handleSignOut} aria-label="Sair da conta" title="Sair da conta">⇥</button>
           </div>
         </div>
@@ -1189,13 +1482,16 @@ export default function App() {
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
           }, "Separação para guardar e investir salva.")} />}
           {currentPage === "services" && <ServicesPage {...common} onNew={() => { setEditingService(null); setDialogType("service"); }} onEdit={(service) => { setEditingService(service); setDialogType("service"); }} onDelete={(service) => deleteItem("services", service, `Excluir o serviço "${service.name}"?`)} onToggle={toggleService} />}
-          {currentPage === "team" && <TeamPage {...common} onNew={() => setDialogType("member")} onDelete={deleteMember} />}
+          {currentPage === "team" && <TeamPage {...common} onNew={() => setDialogType("member")} onDelete={deleteMember} onEdit={setEditingMember} canManageUsers={membership?.canManageUsers === true} />}
         </main>
         <footer className="page-footer"><span>Ascend Gestão</span><span>Uma operação mais conectada.</span></footer>
       </div>
       {dialogType && <EntryDialog key={`${dialogType}-${editingClient?.id || editingService?.id || "new"}`} type={dialogType} services={data.services} client={dialogType === "client" || dialogType === "contract" ? editingClient : null} service={dialogType === "service" ? editingService : null} onClose={() => { setDialogType(""); setEditingClient(null); setEditingService(null); }} onSave={handleSave} platformAdmin={platformAdmin} currentCompanyId={membership?.companyId} />}
       {viewingClient && <ClientDetailsDialog key={viewingClient.id} client={viewingClient} onClose={() => setViewingClientId(null)} />}
       {profileDialogOpen && <ProfilePhotoDialog photoUrl={profile.photoUrl} onClose={() => setProfileDialogOpen(false)} onSave={handleProfilePhotoSave} />}
+      {editingMember && <MemberEditDialog key={editingMember.authUid} member={editingMember} onClose={() => setEditingMember(null)} onSave={handleTeamMemberSave} />}
+      {accountDialogOpen && <AccountDialog profile={profile} canManageUsers={membership?.canManageUsers === true} onClose={() => setAccountDialogOpen(false)} onSave={handleAccountSave} onChangePassword={() => { setAccountDialogOpen(false); setPasswordDialogOpen(true); }} />}
+      {passwordDialogOpen && <PasswordDialog onClose={() => setPasswordDialogOpen(false)} onSave={handlePasswordSave} />}
       {toast && <div className="toast is-visible" role="status" aria-live="polite">{toast}</div>}
     </div>
   );

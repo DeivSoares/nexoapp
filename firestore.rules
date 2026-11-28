@@ -23,6 +23,35 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)).data.active == true;
     }
 
+    function teamRoleMatchesMembership(userId) {
+      let membership = getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data;
+      return (membership.canManageUsers == true && request.resource.data.role == 'Administrador')
+        || (membership.canManageUsers != true && request.resource.data.role != 'Administrador');
+    }
+
+    function teamDocumentRoleMatchesMembership(userId) {
+      let membership = getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data;
+      let teamMember = getAfter(/databases/$(database)/documents/companies/$(membership.companyId)/team/$(userId)).data;
+      return (membership.canManageUsers == true && teamMember.role == 'Administrador')
+        || (membership.canManageUsers != true && teamMember.role != 'Administrador');
+    }
+
+    function validTeamMember(userId) {
+      return request.resource.data.keys().hasOnly(['id', 'name', 'username', 'email', 'role', 'initials', 'tone', 'status', 'authUid'])
+        && request.resource.data.keys().hasAll(['id', 'name', 'username', 'email', 'role', 'initials', 'tone', 'status', 'authUid'])
+        && request.resource.data.id is string
+        && request.resource.data.name is string
+        && request.resource.data.username is string
+        && request.resource.data.username.matches('^[a-z0-9][a-z0-9._-]{2,63}$')
+        && request.resource.data.email is string
+        && request.resource.data.role is string
+        && request.resource.data.initials is string
+        && request.resource.data.tone is string
+        && request.resource.data.status is string
+        && request.resource.data.authUid == userId
+        && teamRoleMatchesMembership(userId);
+    }
+
     match /companyMemberships/{userId} {
       allow read: if isSignedIn()
         && (request.auth.uid == userId || managesCompanyUsers(resource.data.companyId));
@@ -36,15 +65,23 @@ service cloud.firestore {
           || isPlatformAdmin());
       allow update: if managesCompanyUsers(resource.data.companyId)
         && request.resource.data.companyId == resource.data.companyId
-        && request.resource.data.canManageUsers == resource.data.canManageUsers
-        && request.resource.data.active is bool
-        && request.resource.data.keys().hasOnly(['companyId', 'active', 'canManageUsers', 'usuario'])
+        && request.resource.data.active == resource.data.active
+        && request.resource.data.canManageUsers is bool
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['canManageUsers', 'usuario'])
+        && (request.resource.data.canManageUsers == resource.data.canManageUsers
+          || teamDocumentRoleMatchesMembership(userId))
+        && request.resource.data.keys().hasOnly(['companyId', 'active', 'canManageUsers', 'usuario', 'photoUrl'])
         && (!request.resource.data.keys().hasAny(['usuario']) || request.resource.data.usuario is string);
       allow update: if isSignedIn()
         && request.auth.uid == userId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoUrl'])
-        && request.resource.data.photoUrl is string
-        && request.resource.data.photoUrl.size() <= 2048;
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.active == resource.data.active
+        && request.resource.data.canManageUsers == resource.data.canManageUsers
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoUrl', 'usuario'])
+        && request.resource.data.keys().hasOnly(['companyId', 'active', 'canManageUsers', 'usuario', 'photoUrl'])
+        && (!request.resource.data.keys().hasAny(['usuario']) || request.resource.data.usuario is string)
+        && (!request.resource.data.keys().hasAny(['photoUrl'])
+          || (request.resource.data.photoUrl is string && request.resource.data.photoUrl.size() <= 2048));
       allow delete: if managesCompanyUsers(resource.data.companyId);
     }
 
@@ -53,17 +90,37 @@ service cloud.firestore {
     }
 
     match /companies/{companyId}/data/{documentId} {
-      allow read, write: if belongsToCompany(companyId);
+      allow read: if belongsToCompany(companyId);
+      allow create, delete: if belongsToCompany(companyId);
+      allow update: if belongsToCompany(companyId)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['team'])
+          || managesCompanyUsers(companyId));
     }
 
     match /companies/{companyId}/team/{userId} {
       allow read: if belongsToCompany(companyId);
-      allow create: if isPlatformAdmin()
-        && request.resource.data.keys().hasOnly(['id', 'name', 'username', 'email', 'role', 'initials', 'tone', 'status', 'authUid'])
-        && request.resource.data.keys().hasAll(['id', 'name', 'username', 'email', 'role', 'initials', 'tone', 'status', 'authUid'])
-        && request.resource.data.authUid == userId
+      allow create: if validTeamMember(userId)
+        && (isPlatformAdmin()
+          || (isSignedIn() && request.auth.uid == userId && belongsToCompany(companyId))
+          || managesCompanyUsers(companyId))
         && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.companyId == companyId
         && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.active == true;
+      allow update: if managesCompanyUsers(companyId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'role', 'initials', 'username'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['username'])
+          || request.auth.uid == userId)
+        && validTeamMember(userId)
+        && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.companyId == companyId;
+      allow update: if isSignedIn()
+        && request.auth.uid == userId
+        && belongsToCompany(companyId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'username', 'initials'])
+        && request.resource.data.authUid == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.name is string
+        && request.resource.data.initials is string
+        && request.resource.data.username is string
+        && request.resource.data.username.matches('^[a-z0-9][a-z0-9._-]{2,63}$');
       allow delete: if managesCompanyUsers(companyId)
         && resource.data.authUid == userId;
     }

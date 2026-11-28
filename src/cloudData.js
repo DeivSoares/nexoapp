@@ -7,6 +7,10 @@ const PLATFORM_ADMINS_COLLECTION = "platformAdmins";
 const COMPANIES_COLLECTION = "companies";
 const LEGACY_COLLECTION = "nexoUsers";
 
+function getInitials(name) {
+  return name.trim().split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase();
+}
+
 function getDatabase() {
   if (!firebaseApp) throw new Error("O Firebase não está configurado. Confira as variáveis do projeto.");
   return getFirestore(firebaseApp);
@@ -281,6 +285,153 @@ export async function deleteCloudTeamMember(currentUid, memberUid, update, valid
   });
 }
 
+export async function updateCloudTeamMember(currentUid, memberUid, changes, fallbackMember, validateData) {
+  if (!currentUid || !memberUid) throw new Error("Não há uma conta válida para editar.");
+  if (typeof changes.name !== "string" || !changes.name.trim()) throw new Error("Informe o nome do usuário.");
+  if (!["Administrador", "Financeiro", "Operações", "Leitura", "Membro"].includes(changes.role)) {
+    throw new Error("Selecione uma função válida.");
+  }
+
+  const database = getDatabase();
+  const managerMembership = doc(database, MEMBERSHIPS_COLLECTION, currentUid);
+  const memberMembership = doc(database, MEMBERSHIPS_COLLECTION, memberUid);
+
+  return runTransaction(database, async (transaction) => {
+    const managerSnapshot = await transaction.get(managerMembership);
+    const memberSnapshot = currentUid === memberUid
+      ? managerSnapshot
+      : await transaction.get(memberMembership);
+    if (!managerSnapshot.exists()) throw new Error("Seu usuário não possui uma associação de empresa.");
+    if (!memberSnapshot.exists()) throw new Error("O vínculo Firebase deste membro não foi encontrado.");
+
+    const managerData = managerSnapshot.data();
+    const memberData = memberSnapshot.data();
+    if (managerData.active !== true || managerData.canManageUsers !== true) {
+      throw new Error("Somente administradores ativos podem editar usuários da equipe.");
+    }
+
+    const companyId = getCompanyId(managerData);
+    if (getCompanyId(memberData) !== companyId || memberData.active !== true) {
+      throw new Error("Este usuário não pertence à empresa ou está inativo.");
+    }
+
+    const memberDocument = doc(getCompanyTeamCollection(database, companyId), memberUid);
+    const companyDocument = getCompanyDocument(database, companyId);
+    const memberDocumentSnapshot = await transaction.get(memberDocument);
+    const companySnapshot = await transaction.get(companyDocument);
+    if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
+
+    const currentData = validateData(companySnapshot.data());
+    const legacyMemberIndex = currentData.team.findIndex((person) => person.authUid === memberUid);
+    const currentMember = memberDocumentSnapshot.exists()
+      ? { ...memberDocumentSnapshot.data(), authUid: memberUid }
+      : legacyMemberIndex >= 0
+        ? currentData.team[legacyMemberIndex]
+        : currentUid === memberUid && fallbackMember?.authUid === memberUid
+          ? fallbackMember
+          : null;
+    if (!currentMember) throw new Error("O usuário não foi encontrado na equipe da empresa.");
+
+    const updatedMember = {
+      ...currentMember,
+      name: changes.name.trim(),
+      initials: getInitials(changes.name.trim()),
+      role: changes.role,
+      authUid: memberUid,
+    };
+    const membershipChanges = {
+      usuario: updatedMember.name,
+      canManageUsers: updatedMember.role === "Administrador",
+    };
+
+    if (memberDocumentSnapshot.exists()) {
+      transaction.update(memberDocument, { name: updatedMember.name, initials: updatedMember.initials, role: updatedMember.role });
+    } else {
+      transaction.set(memberDocument, updatedMember);
+    }
+    transaction.update(memberMembership, membershipChanges);
+
+    return {
+      member: updatedMember,
+      membership: { ...memberData, ...membershipChanges },
+    };
+  });
+}
+
+export async function updateCloudOwnAccount(uid, changes, fallbackMember, validateData) {
+  if (!uid) throw new Error("Não há uma sessão autenticada para atualizar a conta.");
+  if (typeof changes.name !== "string" || !changes.name.trim()) throw new Error("Informe seu nome.");
+  if (typeof changes.username !== "string" || !/^[a-z0-9][a-z0-9._-]{2,63}$/.test(changes.username)) {
+    throw new Error("Informe um usuário válido, com 3 a 64 caracteres.");
+  }
+  if (changes.role && !["Administrador", "Financeiro", "Operações", "Leitura", "Membro"].includes(changes.role)) {
+    throw new Error("Selecione uma função válida.");
+  }
+
+  const database = getDatabase();
+  const membershipDocument = doc(database, MEMBERSHIPS_COLLECTION, uid);
+
+  return runTransaction(database, async (transaction) => {
+    const membershipSnapshot = await transaction.get(membershipDocument);
+    if (!membershipSnapshot.exists()) throw new Error("O vínculo Firebase desta conta não foi encontrado.");
+    const membershipData = membershipSnapshot.data();
+    if (membershipData.active !== true) throw new Error("Sua conta está inativa na empresa.");
+
+    const companyId = getCompanyId(membershipData);
+    const memberDocument = doc(getCompanyTeamCollection(database, companyId), uid);
+    const companyDocument = getCompanyDocument(database, companyId);
+    const memberDocumentSnapshot = await transaction.get(memberDocument);
+    const companySnapshot = await transaction.get(companyDocument);
+    if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
+
+    const currentData = validateData(companySnapshot.data());
+    const legacyMember = currentData.team.find((person) => person.authUid === uid);
+    const currentMember = memberDocumentSnapshot.exists()
+      ? { ...memberDocumentSnapshot.data(), authUid: uid }
+      : legacyMember || (fallbackMember?.authUid === uid ? fallbackMember : null);
+    if (!currentMember) throw new Error("Seu perfil não pôde ser carregado. Encerre a sessão e tente novamente.");
+
+    if (changes.role && membershipData.canManageUsers !== true) {
+      throw new Error("Somente administradores ativos podem alterar a função de um usuário.");
+    }
+    const role = changes.role || (membershipData.canManageUsers === true
+      ? "Administrador"
+      : currentMember.role === "Administrador" ? "Membro" : currentMember.role);
+    const updatedMember = {
+      ...currentMember,
+      name: changes.name.trim(),
+      initials: getInitials(changes.name.trim()),
+      username: changes.username,
+      role,
+      authUid: uid,
+    };
+
+    const memberChanges = {
+      name: updatedMember.name,
+      initials: updatedMember.initials,
+      username: updatedMember.username,
+    };
+    if (currentMember.role !== updatedMember.role) memberChanges.role = updatedMember.role;
+    if (memberDocumentSnapshot.exists()) {
+      transaction.update(memberDocument, memberChanges);
+    } else {
+      transaction.set(memberDocument, updatedMember);
+    }
+    const membershipChanges = {};
+    if (membershipData.usuario !== updatedMember.name) membershipChanges.usuario = updatedMember.name;
+    const canManageUsers = updatedMember.role === "Administrador";
+    if (membershipData.canManageUsers !== canManageUsers) membershipChanges.canManageUsers = canManageUsers;
+    if (Object.keys(membershipChanges).length) {
+      transaction.update(membershipDocument, membershipChanges);
+    }
+
+    return {
+      member: updatedMember,
+      membership: { ...membershipData, ...membershipChanges },
+    };
+  });
+}
+
 export async function updateCloudProfilePhoto(uid, photoUrl) {
   if (!uid) throw new Error("Não há uma sessão autenticada para atualizar o perfil.");
   const database = getDatabase();
@@ -307,11 +458,13 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
   function publishData() {
     if (!companyData || companyServices === null || companyTeam === null) return;
     const team = [...companyData.team];
-    const knownUserIds = new Set(team.map((member) => member.authUid).filter(Boolean));
+    const teamIndexByUserId = new Map(team.map((member, index) => [member.authUid, index]).filter(([userId]) => userId));
     for (const member of companyTeam) {
-      if (!knownUserIds.has(member.authUid)) {
+      if (teamIndexByUserId.has(member.authUid)) {
+        team[teamIndexByUserId.get(member.authUid)] = member;
+      } else {
+        teamIndexByUserId.set(member.authUid, team.length);
         team.push(member);
-        knownUserIds.add(member.authUid);
       }
     }
     onData(validateData({ ...companyData, team, services: companyServices }));
