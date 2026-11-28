@@ -1,8 +1,9 @@
 import { collection, deleteDoc, doc, getDoc, getFirestore, onSnapshot, query, runTransaction, setDoc, updateDoc } from "firebase/firestore";
 import { firebaseApp } from "./firebase.js";
-import { createCompanyMembership } from "./membership.js";
+import { createCompanyMembership, resolveTeamCompanyId } from "./membership.js";
 
 const MEMBERSHIPS_COLLECTION = "companyMemberships";
+const PLATFORM_ADMINS_COLLECTION = "platformAdmins";
 const COMPANIES_COLLECTION = "companies";
 const LEGACY_COLLECTION = "nexoUsers";
 
@@ -25,6 +26,16 @@ function getCompanyDocument(database, companyId) {
 
 function getCompanyServicesCollection(database, companyId) {
   return collection(database, COMPANIES_COLLECTION, companyId, "services");
+}
+
+function getCompanyTeamCollection(database, companyId) {
+  return collection(database, COMPANIES_COLLECTION, companyId, "team");
+}
+
+export async function loadPlatformAdminAccess(uid) {
+  if (!uid) return false;
+  const snapshot = await getDoc(doc(getDatabase(), PLATFORM_ADMINS_COLLECTION, uid));
+  return snapshot.exists() && snapshot.data().active === true;
 }
 
 export async function loadCloudData(uid, loadFallback, afterMigration, validateData) {
@@ -142,17 +153,27 @@ export async function updateCloudData(uid, update, validateData) {
   });
 }
 
-export async function createCloudTeamMember(currentUid, username, password, member, update, validateData) {
+export async function createCloudTeamMember(currentUid, username, password, member, update, validateData, requestedCompanyId) {
   if (!currentUid) throw new Error("Não há uma sessão autenticada para gerenciar a equipe.");
   const database = getDatabase();
   const managerMembership = doc(database, MEMBERSHIPS_COLLECTION, currentUid);
   const managerSnapshot = await getDoc(managerMembership);
   if (!managerSnapshot.exists()) throw new Error("Seu usuário não possui uma associação de empresa.");
   const managerData = managerSnapshot.data();
-  if (managerData.active !== true || managerData.canManageUsers !== true) {
+  if (managerData.active !== true) {
+    throw new Error("Sua conta está inativa na empresa.");
+  }
+
+  const managerCompanyId = getCompanyId(managerData);
+  const platformAdminDocument = doc(database, PLATFORM_ADMINS_COLLECTION, currentUid);
+  const platformAdminSnapshot = await getDoc(platformAdminDocument);
+  const isPlatformAdmin = platformAdminSnapshot.exists() && platformAdminSnapshot.data().active === true;
+  const companyId = resolveTeamCompanyId(managerCompanyId, requestedCompanyId, isPlatformAdmin);
+
+  if (!isPlatformAdmin && managerData.canManageUsers !== true) {
     throw new Error("Sua conta não tem permissão para criar usuários. Peça ao administrador para habilitar canManageUsers no vínculo do seu UID.");
   }
-  const companyId = getCompanyId(managerData);
+
   const { createProvisioningAccount } = await import("./teamAuth.js");
   const account = await createProvisioningAccount(username, password);
 
@@ -161,23 +182,37 @@ export async function createCloudTeamMember(currentUid, username, password, memb
     const newMembership = doc(database, MEMBERSHIPS_COLLECTION, newUid);
     const { data } = await runTransaction(database, async (transaction) => {
       const managerSnapshot = await transaction.get(managerMembership);
+      const platformAdminSnapshot = await transaction.get(platformAdminDocument);
       if (!managerSnapshot.exists()) throw new Error("Seu usuário não possui uma associação de empresa.");
       const managerData = managerSnapshot.data();
-      if (managerData.active !== true || managerData.canManageUsers !== true) {
+      const transactionIsPlatformAdmin = platformAdminSnapshot.exists() && platformAdminSnapshot.data().active === true;
+      if (managerData.active !== true) throw new Error("Sua conta está inativa na empresa.");
+      if (getCompanyId(managerData) !== managerCompanyId) throw new Error("A empresa vinculada à sua conta foi alterada durante o cadastro.");
+      if (!transactionIsPlatformAdmin && managerData.canManageUsers !== true) {
         throw new Error("Sua conta não tem permissão para criar usuários. Peça ao administrador para habilitar canManageUsers no vínculo do seu UID.");
       }
-      if (getCompanyId(managerData) !== companyId) throw new Error("A empresa vinculada à sua conta foi alterada durante o cadastro.");
+      if (resolveTeamCompanyId(managerCompanyId, companyId, transactionIsPlatformAdmin) !== companyId) {
+        throw new Error("Sua permissão para criar usuários nesta empresa foi alterada.");
+      }
+
+      const newMembershipData = createCompanyMembership(companyId, member.role, member.name);
+      if (transactionIsPlatformAdmin) {
+        transaction.set(newMembership, newMembershipData);
+        transaction.set(doc(getCompanyTeamCollection(database, companyId), newUid), { ...member, authUid: newUid });
+        return { data: null };
+      }
+
       const companyDocument = getCompanyDocument(database, companyId);
       const companySnapshot = await transaction.get(companyDocument);
       if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram inicializados.");
 
       const current = validateData(companySnapshot.data());
       const next = update(current, { ...member, authUid: newUid });
-      transaction.set(newMembership, createCompanyMembership(companyId, member.role, member.name));
+      transaction.set(newMembership, newMembershipData);
       transaction.set(companyDocument, next);
       return { data: next };
     });
-    return { data, uid: newUid, username: username.trim().toLocaleLowerCase("en-US") };
+    return { data, uid: newUid, username: username.trim().toLocaleLowerCase("en-US"), companyId };
   } catch (error) {
     try {
       await account.cleanup();
@@ -218,15 +253,29 @@ export async function deleteCloudTeamMember(currentUid, memberUid, update, valid
       throw new Error("Este membro não pertence à empresa vinculada à sua conta.");
     }
 
+    const teamMemberDocument = doc(getCompanyTeamCollection(database, companyId), memberUid);
     const companyDocument = getCompanyDocument(database, companyId);
+    const teamMemberSnapshot = await transaction.get(teamMemberDocument);
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
 
     const current = validateData(companySnapshot.data());
-    const next = update(current);
+    const legacyTeamIds = new Set(current.team.map((member) => member.id));
+    const next = teamMemberSnapshot.exists()
+      ? update({
+        ...current,
+        team: current.team.some((member) => member.authUid === memberUid)
+          ? current.team
+          : [...current.team, { ...teamMemberSnapshot.data(), authUid: memberUid }],
+      })
+      : update(current);
     if (next === current) throw new Error("O membro não foi encontrado na equipe da empresa.");
 
-    transaction.set(companyDocument, next);
+    const nextCompanyData = teamMemberSnapshot.exists()
+      ? { ...next, team: next.team.filter((member) => legacyTeamIds.has(member.id)) }
+      : next;
+    transaction.set(companyDocument, nextCompanyData);
+    if (teamMemberSnapshot.exists()) transaction.delete(teamMemberDocument);
     transaction.delete(memberMembership);
     return next;
   });
@@ -249,13 +298,23 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
   const membershipDocument = doc(database, MEMBERSHIPS_COLLECTION, uid);
   let unsubscribeCompany = () => {};
   let unsubscribeServices = () => {};
+  let unsubscribeTeam = () => {};
   let active = true;
   let companyData = null;
   let companyServices = null;
+  let companyTeam = null;
 
   function publishData() {
-    if (!companyData || companyServices === null) return;
-    onData(validateData({ ...companyData, services: companyServices }));
+    if (!companyData || companyServices === null || companyTeam === null) return;
+    const team = [...companyData.team];
+    const knownUserIds = new Set(team.map((member) => member.authUid).filter(Boolean));
+    for (const member of companyTeam) {
+      if (!knownUserIds.has(member.authUid)) {
+        team.push(member);
+        knownUserIds.add(member.authUid);
+      }
+    }
+    onData(validateData({ ...companyData, team, services: companyServices }));
   }
 
   const unsubscribeMembership = onSnapshot(membershipDocument, (membershipSnapshot) => {
@@ -277,8 +336,10 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
 
     unsubscribeCompany();
     unsubscribeServices();
+    unsubscribeTeam();
     companyData = null;
     companyServices = null;
+    companyTeam = null;
     unsubscribeCompany = onSnapshot(companyDocument, (companySnapshot) => {
       if (!active) return;
       if (!companySnapshot.exists()) {
@@ -299,6 +360,15 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
       companyServices = servicesSnapshot.docs.map((serviceSnapshot) => ({ ...serviceSnapshot.data(), id: serviceSnapshot.id }));
       publishData();
     }, onError);
+    const teamCollection = getCompanyTeamCollection(database, getCompanyId(membershipSnapshot.data()));
+    unsubscribeTeam = onSnapshot(teamCollection, (teamSnapshot) => {
+      if (!active) return;
+      companyTeam = teamSnapshot.docs.map((teamMemberSnapshot) => ({
+        ...teamMemberSnapshot.data(),
+        authUid: teamMemberSnapshot.id,
+      }));
+      publishData();
+    }, onError);
   }, onError);
 
   return () => {
@@ -306,5 +376,6 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
     unsubscribeMembership();
     unsubscribeCompany();
     unsubscribeServices();
+    unsubscribeTeam();
   };
 }

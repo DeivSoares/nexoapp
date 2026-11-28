@@ -6,3 +6,17 @@ export function createCompanyMembership(companyId, role, name) {
     usuario: name,
   };
 }
+
+export function resolveTeamCompanyId(currentCompanyId, requestedCompanyId, isPlatformAdmin) {
+  const requested = typeof requestedCompanyId === "string" ? requestedCompanyId.trim() : "";
+  const companyId = requested || currentCompanyId;
+
+  if (typeof companyId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(companyId)) {
+    throw new Error("Informe um ID de empresa válido.");
+  }
+  if (companyId !== currentCompanyId && !isPlatformAdmin) {
+    throw new Error("Somente o administrador global pode criar usuários para outra empresa.");
+  }
+
+  return companyId;
+}

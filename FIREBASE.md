@@ -7,7 +7,14 @@ O Ascend autentica por usuário e senha usando diretamente o Firebase Authentica
 1. No [Firebase Console](https://console.firebase.google.com/), crie ou selecione o projeto gratuito.
 2. Em **Authentication → Sign-in method**, habilite **E-mail/senha**.
 3. Em **Firestore Database**, crie um banco de dados no modo de produção. O Firestore tem cota gratuita no plano Spark; não habilite o Blaze para seguir estes passos.
-4. Na aba **Regras** do Firestore, substitua as regras existentes pelo conteúdo completo de [`firestore.rules`](./firestore.rules) e publique as alterações. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros; cada conta também pode alterar somente sua própria URL de foto (`photoUrl`).
+4. Publique as regras de [`firestore.rules`](./firestore.rules) no Firestore. Se o Console não mostrar **Publicar**, use a Firebase CLI a partir da raiz do projeto:
+
+   ```powershell
+   npx firebase-tools login
+   npx firebase-tools deploy --only firestore:rules --project ID_DO_PROJETO
+   ```
+
+   O arquivo [`firebase.json`](./firebase.json) aponta a CLI para as regras corretas. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros. O acesso global para criar usuários é concedido separadamente por UID em `platformAdmins`; ele não libera os dados comerciais de outras empresas. Cada conta também pode alterar somente sua própria URL de foto (`photoUrl`).
 5. Em **Configurações do projeto → Seus apps**, registre um app Web.
 6. Copie a configuração do app Web para `.env.local`. O projeto atual tem um exemplo em `.env.example`; confirme que o `projectId` corresponde ao projeto desejado.
 
@@ -30,6 +37,19 @@ As variáveis `VITE_FIREBASE_*` do `.env.local` são a configuração pública d
 4. Entre no Ascend com essa conta. O app inicializa os dados da empresa ou migra os dados legados existentes.
 
 `canManageUsers: true` autoriza a conta a criar outros logins. Essa permissão inicial do primeiro administrador deve ser concedida pelo Console do Firebase uma única vez. Depois, administradores autorizados podem criar novos membros com a permissão preenchida automaticamente conforme a função escolhida.
+
+## Administrador global de usuários
+
+Para permitir que somente o login `deivison` crie usuários vinculados a outras empresas, conceda o acesso global ao UID dessa conta, não ao nome de usuário:
+
+1. Em **Authentication → Users**, copie o UID da conta `deivison`.
+2. Em **Firestore Database → Dados**, crie a coleção `platformAdmins` e um documento cujo ID seja esse UID.
+3. No documento, adicione `active` como booleano `true`.
+4. Publique as regras atualizadas de [`firestore.rules`](./firestore.rules) e a versão atualizada do app.
+
+As regras não permitem que o app crie ou altere documentos `platformAdmins`; essa concessão deve ser feita pelo Console. O formulário de `deivison` exibirá o campo **ID da empresa de destino**. O ID deve existir como `companyMemberships/{UID}.companyId` e a empresa precisa ter `companies/{companyId}/data/main` inicializado. Administradores comuns continuam criando usuários somente na própria empresa.
+
+Essa permissão global não concede acesso aos clientes, financeiro ou serviços das outras empresas. O usuário criado por `deivison` é salvo em `companies/{companyId}/team/{UID}` e seu vínculo em `companyMemberships/{UID}`; os membros da empresa podem ver esse usuário na aba Equipe. Depois da criação, administradores dessa empresa podem removê-lo pelo app.
 
 ## Criar contas para a equipe
 

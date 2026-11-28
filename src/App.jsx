@@ -26,6 +26,7 @@ import {
   getUpcomingRenewals,
   isRenewalDue,
   loadData,
+  loadPlatformAdminAccess,
   removeClientRevenue,
   syncClientRevenue,
   syncClientRenewalStatuses,
@@ -199,7 +200,7 @@ function Field({ label, name, type = "text", choices, full = false, placeholder,
   );
 }
 
-function EntryDialog({ type, services = [], client, service, onClose, onSave }) {
+function EntryDialog({ type, services = [], client, service, onClose, onSave, platformAdmin = false, currentCompanyId = "" }) {
   const dialogRef = useRef(null);
   const [transactionType, setTransactionType] = useState("Receita");
   const [saving, setSaving] = useState(false);
@@ -293,6 +294,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave }) 
         <Field label="Senha inicial" name="password" type="password" minLength="6" placeholder="Mínimo de 6 caracteres" />
         <Field label="E-mail de contato (opcional)" name="email" type="email" full placeholder="pessoa@empresa.com" required={false} />
         <Field label="Nível de acesso" name="role" choices={["Administrador", "Financeiro", "Operações", "Leitura"]} />
+        {platformAdmin && <Field label="ID da empresa de destino" name="targetCompanyId" full required={false} defaultValue={currentCompanyId} placeholder="Ex.: dvs-web" />}
       </>,
     },
   }[type];
@@ -320,7 +322,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave }) 
           <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label="Fechar">×</button>
         </div>
         <div className="dialog-fields">{config.fields}</div>
-        {type === "member" && <p className="security-note">O usuário entrará pelo nome de usuário e senha. A senha não será salva nos dados da equipe.</p>}
+        {type === "member" && <p className="security-note">O usuário entrará pelo nome de usuário e senha. A senha não será salva nos dados da equipe.{platformAdmin ? " Informe o ID da empresa; deixe o ID atual para criar na sua empresa." : ""}</p>}
         {(type === "client" || type === "contract") && !services.length && <p className="security-note">Cadastre um serviço na aba Serviços antes de adicionar um cliente.</p>}
         {submitError && <p className="form-error" role="alert">{submitError}</p>}
         <div className="dialog-actions">
@@ -682,6 +684,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [data, setData] = useState(null);
   const [membership, setMembership] = useState(null);
+  const [platformAdmin, setPlatformAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [currentPage, setCurrentPage] = useState("overview");
   const [pageTransition, setPageTransition] = useState("");
@@ -724,13 +727,22 @@ export default function App() {
       }
       setUser(authenticatedUser);
       setMembership(null);
+      setPlatformAdmin(false);
       setAuthReady(false);
       setData(null);
       dataRef.current = null;
+      let platformAdminAccess = false;
+      try {
+        platformAdminAccess = await loadPlatformAdminAccess(authenticatedUser.uid);
+      } catch (error) {
+        console.error("Não foi possível verificar o acesso de administrador global.", error);
+        if (active) setToast("Não foi possível verificar o acesso global. Confira as regras do Firestore.");
+      }
       try {
         await loadData(authenticatedUser.uid);
         const { data: currentData } = await updateData(authenticatedUser.uid, syncClientRenewalStatuses);
         if (active) {
+          setPlatformAdmin(platformAdminAccess);
           dataRef.current = currentData;
           setData(currentData);
           setStorageError("");
@@ -875,10 +887,13 @@ export default function App() {
           { ...current, team: [...current.team, savedMember] },
           `${normalizedName} foi adicionado à equipe`,
         ),
+        values.targetCompanyId?.trim() || membership?.companyId,
       );
-      dataRef.current = result.data;
-      setData(result.data);
-      setToast(`Usuário @${result.username} criado e vinculado à empresa.`);
+      if (result.data) {
+        dataRef.current = result.data;
+        setData(result.data);
+      }
+      setToast(`Usuário @${result.username} criado e vinculado à empresa ${result.companyId}.`);
       setDialogType("");
       return;
     }
@@ -1178,7 +1193,7 @@ export default function App() {
         </main>
         <footer className="page-footer"><span>Ascend Gestão</span><span>Uma operação mais conectada.</span></footer>
       </div>
-      {dialogType && <EntryDialog key={`${dialogType}-${editingClient?.id || editingService?.id || "new"}`} type={dialogType} services={data.services} client={dialogType === "client" || dialogType === "contract" ? editingClient : null} service={dialogType === "service" ? editingService : null} onClose={() => { setDialogType(""); setEditingClient(null); setEditingService(null); }} onSave={handleSave} />}
+      {dialogType && <EntryDialog key={`${dialogType}-${editingClient?.id || editingService?.id || "new"}`} type={dialogType} services={data.services} client={dialogType === "client" || dialogType === "contract" ? editingClient : null} service={dialogType === "service" ? editingService : null} onClose={() => { setDialogType(""); setEditingClient(null); setEditingService(null); }} onSave={handleSave} platformAdmin={platformAdmin} currentCompanyId={membership?.companyId} />}
       {viewingClient && <ClientDetailsDialog key={viewingClient.id} client={viewingClient} onClose={() => setViewingClientId(null)} />}
       {profileDialogOpen && <ProfilePhotoDialog photoUrl={profile.photoUrl} onClose={() => setProfileDialogOpen(false)} onSave={handleProfilePhotoSave} />}
       {toast && <div className="toast is-visible" role="status" aria-live="polite">{toast}</div>}

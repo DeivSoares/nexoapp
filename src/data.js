@@ -56,6 +56,15 @@ export async function loadData(uid) {
   }
 }
 
+export async function loadPlatformAdminAccess(uid) {
+  const { loadPlatformAdminAccess: loadCloudPlatformAdminAccess } = await import("./cloudData.js");
+  try {
+    return await loadCloudPlatformAdminAccess(uid);
+  } catch (error) {
+    throw getCloudDataError(error);
+  }
+}
+
 export async function updateData(uid, update) {
   const { updateCloudData } = await import("./cloudData.js");
   try {
@@ -65,10 +74,10 @@ export async function updateData(uid, update) {
   }
 }
 
-export async function createTeamMemberAccount(uid, username, password, member, update) {
+export async function createTeamMemberAccount(uid, username, password, member, update, targetCompanyId) {
   const { createCloudTeamMember } = await import("./cloudData.js");
   try {
-    return await createCloudTeamMember(uid, username, password, member, update, validateData);
+    return await createCloudTeamMember(uid, username, password, member, update, validateData, targetCompanyId);
   } catch (error) {
     throw getCloudDataError(error, "criação do membro");
   }
