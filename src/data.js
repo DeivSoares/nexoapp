@@ -70,7 +70,7 @@ export async function createTeamMemberAccount(uid, username, password, member, u
   try {
     return await createCloudTeamMember(uid, username, password, member, update, validateData);
   } catch (error) {
-    throw getCloudDataError(error);
+    throw getCloudDataError(error, "criação do membro");
   }
 }
 
@@ -79,7 +79,7 @@ export async function deleteTeamMemberAccount(uid, memberUid, update) {
   try {
     return await deleteCloudTeamMember(uid, memberUid, update, validateData);
   } catch (error) {
-    throw getCloudDataError(error);
+    throw getCloudDataError(error, "remoção do membro");
   }
 }
 
@@ -129,7 +129,7 @@ export async function subscribeData(uid, onData, onError, onMembership = () => {
   }
 }
 
-function getCloudDataError(error) {
+function getCloudDataError(error, operation = "esta operação") {
   if (error?.code === "auth/email-already-in-use") {
     return new Error("Esse nome de usuário já está cadastrado no Firebase. Escolha outro.");
   }
@@ -141,7 +141,7 @@ function getCloudDataError(error) {
   }
   if (error?.code === "permission-denied" || error?.code === "firestore/permission-denied") {
     return new Error(
-      "O Firestore negou a criação do membro. Confirme se as regras atuais de firestore.rules foram publicadas no mesmo projeto, se seu vínculo tem active=true e canManageUsers=true e se a versão mais recente do app foi publicada no GitHub Pages.",
+      `O Firestore negou a ${operation}. Confirme se as regras atuais de firestore.rules foram publicadas no mesmo projeto e se seu vínculo tem active=true e canManageUsers=true.`,
       { cause: error },
     );
   }

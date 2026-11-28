@@ -18,7 +18,8 @@ service cloud.firestore {
     }
 
     match /companyMemberships/{userId} {
-      allow read: if isSignedIn() && request.auth.uid == userId;
+      allow read: if isSignedIn()
+        && (request.auth.uid == userId || managesCompanyUsers(resource.data.companyId));
       allow create: if request.resource.data.keys().hasOnly(['companyId', 'active', 'canManageUsers', 'usuario'])
         && request.resource.data.keys().hasAll(['companyId', 'active', 'canManageUsers'])
         && request.resource.data.companyId is string

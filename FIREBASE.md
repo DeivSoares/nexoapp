@@ -7,7 +7,7 @@ O Ascend autentica por usuário e senha usando diretamente o Firebase Authentica
 1. No [Firebase Console](https://console.firebase.google.com/), crie ou selecione o projeto gratuito.
 2. Em **Authentication → Sign-in method**, habilite **E-mail/senha**.
 3. Em **Firestore Database**, crie um banco de dados no modo de produção. O Firestore tem cota gratuita no plano Spark; não habilite o Blaze para seguir estes passos.
-4. Na aba **Regras** do Firestore, substitua as regras existentes pelo conteúdo completo de [`firestore.rules`](./firestore.rules) e clique em **Publicar**. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. As regras atuais também permitem que cada conta altere somente sua própria URL de foto (`photoUrl`) no vínculo.
+4. Na aba **Regras** do Firestore, substitua as regras existentes pelo conteúdo completo de [`firestore.rules`](./firestore.rules) e publique as alterações. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros; cada conta também pode alterar somente sua própria URL de foto (`photoUrl`).
 5. Em **Configurações do projeto → Seus apps**, registre um app Web.
 6. Copie a configuração do app Web para `.env.local`. O projeto atual tem um exemplo em `.env.example`; confirme que o `projectId` corresponde ao projeto desejado.
 
@@ -39,7 +39,7 @@ O usuário que realiza o cadastro precisa ter `canManageUsers: true` no próprio
 
 As contas criadas por essa tela não recebem e-mail de recuperação, porque usam e-mails técnicos. O administrador deve redefinir senhas pelo Firebase Console. A função **Administrador** permite criar usuários; as funções não restringem o acesso às outras telas do app.
 
-Ao remover um membro criado pelo Ascend, o app exclui em uma transação o registro da equipe e `companyMemberships/{UID}`. A pessoa perde acesso aos dados da empresa e a sessão aberta é encerrada quando o Firestore detecta a remoção. A conta de autenticação permanece em **Authentication → Users** e pode ser excluída manualmente pelo administrador; a exclusão de outras contas do Firebase Authentication exige acesso administrativo de servidor e não é feita pelo app web. Membros antigos sem UID salvo podem ser removidos da lista, mas precisam ter o vínculo e a conta revogados manualmente no Console.
+Ao remover um membro criado pelo Ascend, o app exclui em uma transação o registro da equipe e `companyMemberships/{UID}`. Para essa operação, as regras permitem que um administrador autorizado leia vínculos apenas da própria empresa. A pessoa perde acesso aos dados da empresa e a sessão aberta é encerrada quando o Firestore detecta a remoção. A conta de autenticação permanece em **Authentication → Users** e pode ser excluída manualmente pelo administrador; a exclusão de outras contas do Firebase Authentication exige acesso administrativo de servidor e não é feita pelo app web. Membros antigos sem UID salvo podem ser removidos da lista, mas precisam ter o vínculo e a conta revogados manualmente no Console.
 
 ### Vincular contas que já existem
 
