@@ -14,7 +14,7 @@ O Ascend autentica por usuário e senha usando diretamente o Firebase Authentica
    npx firebase-tools deploy --only firestore:rules --project ID_DO_PROJETO
    ```
 
-   O arquivo [`firebase.json`](./firebase.json) aponta a CLI para as regras corretas. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso somente aos dados da empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros. O acesso global para criar usuários é concedido separadamente por UID em `platformAdmins`; ele não libera os dados comerciais de outras empresas. Cada conta pode alterar apenas os próprios dados de perfil permitidos pelas regras.
+   O arquivo [`firebase.json`](./firebase.json) aponta a CLI para as regras corretas. As regras exigem um vínculo por UID em `companyMemberships` e autorizam o acesso aos dados comerciais somente à empresa desse vínculo. Administradores com `canManageUsers: true` podem ler vínculos da própria empresa para gerenciar membros. A conta global em `platformAdmins` pode consultar vínculos e diretórios de equipe entre empresas para gerenciar nome e função, mas não lê dados comerciais de outras empresas. Cada conta pode alterar apenas os próprios dados de perfil permitidos pelas regras.
 5. Em **Configurações do projeto → Seus apps**, registre um app Web.
 6. Copie a configuração do app Web para `.env.local`. O projeto atual tem um exemplo em `.env.example`; confirme que o `projectId` corresponde ao projeto desejado.
 
@@ -40,16 +40,19 @@ As variáveis `VITE_FIREBASE_*` do `.env.local` são a configuração pública d
 
 ## Administrador global de usuários
 
-Para permitir que somente o login `deivison` crie usuários vinculados a outras empresas, conceda o acesso global ao UID dessa conta, não ao nome de usuário:
+Para permitir que somente o login `deivsoares` crie usuários e gerencie a lista global, conceda o acesso global ao UID dessa conta, não ao nome de usuário:
 
-1. Em **Authentication → Users**, copie o UID da conta `deivison`.
+1. Em **Authentication → Users**, copie o UID da conta `deivsoares`.
 2. Em **Firestore Database → Dados**, crie a coleção `platformAdmins` e um documento cujo ID seja esse UID.
 3. No documento, adicione `active` como booleano `true`.
-4. Publique as regras atualizadas de [`firestore.rules`](./firestore.rules) e a versão atualizada do app.
+4. Se houver um documento `platformAdmins` antigo para `deivison`, remova-o ou defina `active: false`.
+5. Publique as regras atualizadas de [`firestore.rules`](./firestore.rules) e a versão atualizada do app.
 
-As regras não permitem que o app crie ou altere documentos `platformAdmins`; essa concessão deve ser feita pelo Console. O formulário de `deivison` exibirá o campo **ID da empresa de destino**. Informe o identificador desejado para a empresa; `deivison` pode criar o primeiro usuário antes de existir qualquer documento dessa empresa. No primeiro login desse usuário, o app inicializa `companies/{companyId}/data/main`. Se ele precisar gerenciar a equipe, escolha a função **Administrador**. Administradores comuns continuam criando usuários somente na própria empresa.
+As regras não permitem que o app crie ou altere documentos `platformAdmins`; essa concessão deve ser feita pelo Console. O formulário de `deivsoares` exibirá o campo **ID da empresa de destino**. Informe o identificador desejado para a empresa; `deivsoares` pode criar o primeiro usuário antes de existir qualquer documento dessa empresa. No primeiro login desse usuário, o app inicializa `companies/{companyId}/data/main`. Se ele precisar gerenciar a equipe, escolha a função **Administrador**. Administradores comuns continuam criando usuários somente na própria empresa.
 
-Essa permissão global não concede acesso aos clientes, financeiro ou serviços das outras empresas. O usuário criado por `deivison` é salvo em `companies/{companyId}/team/{UID}` e seu vínculo em `companyMemberships/{UID}`; os membros da empresa podem ver esse usuário na aba Equipe. Depois da criação, administradores dessa empresa podem removê-lo pelo app.
+Na aba **Equipe**, `deivsoares` pode alternar para **Todas as empresas** para listar os usuários vinculados e alterar nome e função. Essa permissão não libera clientes, financeiro, serviços ou os documentos comerciais de outras empresas. Novos usuários são indexados em `companies/{companyId}/team/{UID}` e seus vínculos ficam em `companyMemberships/{UID}`.
+
+Usuários antigos com vínculo aparecem na lista global; um administrador ativo da empresa precisa entrar no app para indexar seus perfis e habilitar a edição global. Até a sincronização, a edição fica desabilitada. Contas sem vínculo `companyMemberships/{UID}` não são consideradas usuários vinculados e precisam ser associadas pelo Console. No plano Spark, login e senha de outras pessoas não podem ser alterados com segurança pelo app; faça essas operações em **Authentication → Users** no Console. Cada pessoa ainda pode alterar o próprio login e senha pelo perfil do Ascend.
 
 ## Criar contas para a equipe
 

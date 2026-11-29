@@ -65,6 +65,24 @@ export async function loadPlatformAdminAccess(uid) {
   }
 }
 
+export async function loadPlatformAdminTeamMembers(uid) {
+  const { loadCloudPlatformTeamMembers } = await import("./cloudData.js");
+  try {
+    return await loadCloudPlatformTeamMembers(uid);
+  } catch (error) {
+    throw getCloudDataError(error, "listagem global de usuários");
+  }
+}
+
+export async function updatePlatformAdminTeamMember(uid, companyId, memberUid, changes) {
+  const { updateCloudPlatformTeamMember } = await import("./cloudData.js");
+  try {
+    return await updateCloudPlatformTeamMember(uid, companyId, memberUid, changes);
+  } catch (error) {
+    throw getCloudDataError(error, "edição global do membro");
+  }
+}
+
 export async function updateData(uid, update) {
   const { updateCloudData } = await import("./cloudData.js");
   try {

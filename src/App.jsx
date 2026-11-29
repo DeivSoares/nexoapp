@@ -27,12 +27,14 @@ import {
   isRenewalDue,
   loadData,
   loadPlatformAdminAccess,
+  loadPlatformAdminTeamMembers,
   removeClientRevenue,
   syncClientRevenue,
   syncClientRenewalStatuses,
   subscribeData,
   updateData,
   updateOwnAccount,
+  updatePlatformAdminTeamMember,
   updateProfilePhoto,
   updateService,
   updateTeamMemberAccount,
@@ -838,25 +840,49 @@ function PasswordDialog({ onClose, onSave }) {
   );
 }
 
-function TeamPage({ data, search, onNew, onDelete, onEdit, canManageUsers }) {
-  const members = data.team.filter((person) => [person.name, person.username, person.email, person.role, person.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
+function TeamPage({
+  data,
+  search,
+  onNew,
+  onDelete,
+  onEdit,
+  canManageUsers,
+  platformAdmin,
+  globalTeamMode,
+  globalMembers,
+  globalTeamLoading,
+  globalTeamError,
+  onToggleGlobalTeam,
+}) {
+  const allMembers = globalTeamMode ? globalMembers : data.team;
+  const members = allMembers.filter((person) =>
+    [person.name, person.username, person.email, person.role, person.status, person.companyId]
+      .some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
+  const administratorCount = allMembers.filter((person) => person.role === "Administrador").length;
   return (
     <>
-      <PageHeading title="Equipe" description="Organize as pessoas e os níveis de acesso da sua operação." action={<button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Adicionar pessoa</button>} />
+      <PageHeading
+        title={globalTeamMode ? "Usuários de todas as empresas" : "Equipe"}
+        description={globalTeamMode ? "Gerencie nomes e funções sem acessar os dados comerciais das empresas." : "Organize as pessoas e os níveis de acesso da sua operação."}
+        action={<div className="row-actions">
+          {platformAdmin && <button className="button button-secondary" type="button" onClick={onToggleGlobalTeam}>{globalTeamMode ? "Equipe desta empresa" : "Todas as empresas"}</button>}
+          {!globalTeamMode && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Adicionar pessoa</button>}
+        </div>}
+      />
       <section className="metric-grid">
-        <Metric title="Pessoas na equipe" value={data.team.length} icon="♙" note="Membros cadastrados" />
-        <Metric title="Administradores" value={data.team.filter((person) => person.role === "Administrador").length} icon="◇" note="Acesso completo" tone="orange" />
-        <Metric title="Acessos ativos" value={data.team.filter((person) => person.status === "Ativo").length} icon="✓" note="Contas habilitadas" tone="green" />
-        <Metric title="Níveis de acesso" value={new Set(data.team.map((person) => person.role)).size} icon="⌘" note="Papéis configurados" tone="pink" />
+        <Metric title="Pessoas na equipe" value={allMembers.length} icon="♙" note={globalTeamMode ? "Em todas as empresas" : "Membros cadastrados"} />
+        <Metric title="Administradores" value={administratorCount} icon="◇" note="Acesso de gerenciamento" tone="orange" />
+        <Metric title="Acessos ativos" value={allMembers.filter((person) => person.status === "Ativo").length} icon="✓" note="Contas habilitadas" tone="green" />
+        <Metric title="Níveis de acesso" value={new Set(allMembers.map((person) => person.role)).size} icon="⌘" note="Papéis configurados" tone="pink" />
       </section>
       <section className="panel table-panel">
-        <div className="panel-heading"><div><h2>Membros da equipe</h2><p>Os acessos são organizados por função</p></div></div>
-        <DataTable columns={["PESSOA", "USUÁRIO", "E-MAIL DE CONTATO", "NÍVEL DE ACESSO", "STATUS", "AÇÕES"]}>
-          {members.map((person) => <tr key={person.id}><td><PersonCell person={person} subtitle={person.role} tone={person.tone} /></td><td>{person.username ? `@${person.username}` : "—"}</td><td>{person.email || "—"}</td><td><span className="role-pill">{person.role}</span></td><td><Status value={person.status} /></td><td><div className="row-actions">{canManageUsers && person.authUid && <button className="row-action" type="button" onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title="Editar pessoa">✎</button>}<button className="row-action" type="button" onClick={() => onDelete(person)} aria-label={`Remover ${person.name}`}>×</button></div></td></tr>)}
-          {!members.length && <tr><td colSpan="6" className="empty-state">{data.team.length ? "Nenhuma pessoa encontrada." : "Adicione o primeiro membro da equipe."}</td></tr>}
+        <div className="panel-heading"><div><h2>{globalTeamMode ? "Usuários cadastrados" : "Membros da equipe"}</h2><p>{globalTeamMode ? "Login e senha de terceiros continuam sendo gerenciados no Firebase Console." : "Os acessos são organizados por função"}</p></div></div>
+        <DataTable columns={globalTeamMode ? ["PESSOA", "USUÁRIO", "EMPRESA", "NÍVEL DE ACESSO", "STATUS", "AÇÕES"] : ["PESSOA", "USUÁRIO", "E-MAIL DE CONTATO", "NÍVEL DE ACESSO", "STATUS", "AÇÕES"]}>
+          {members.map((person) => <tr key={`${person.companyId || "local"}-${person.authUid || person.id}`}><td><PersonCell person={person} subtitle={person.role} tone={person.tone} /></td><td>{person.username ? `@${person.username}` : "—"}</td>{globalTeamMode ? <td>{person.companyId}</td> : <td>{person.email || "—"}</td>}<td><span className="role-pill">{person.role}</span></td><td><Status value={person.status} /></td><td><div className="row-actions">{globalTeamMode ? platformAdmin && person.status === "Ativo" && <button className="row-action" type="button" disabled={!person.profileIndexed} onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title={person.profileIndexed ? "Editar pessoa" : "Aguardando sincronização da equipe pelo administrador da empresa"}>✎</button> : <>{canManageUsers && person.authUid && <button className="row-action" type="button" onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title="Editar pessoa">✎</button>}<button className="row-action" type="button" onClick={() => onDelete(person)} aria-label={`Remover ${person.name}`}>×</button></>}</div></td></tr>)}
+          {!members.length && <tr><td colSpan="6" className="empty-state">{globalTeamError || (globalTeamLoading ? "Carregando usuários..." : globalTeamMode ? "Nenhum usuário vinculado foi encontrado." : data.team.length ? "Nenhuma pessoa encontrada." : "Adicione o primeiro membro da equipe.")}</td></tr>}
         </DataTable>
       </section>
-      <p className="security-note">Administradores podem criar usuários. As outras funções ainda não restringem o acesso às telas do app.</p>
+      <p className="security-note">{globalTeamMode ? "A lista global reúne vínculos Firebase. Perfis antigos são indexados quando um administrador da empresa entra no app; até lá, a edição fica desabilitada. Senhas e login de terceiros não podem ser alterados pelo app no plano Spark." : "Administradores podem criar usuários. As outras funções ainda não restringem o acesso às telas do app."}</p>
     </>
   );
 }
@@ -879,6 +905,10 @@ export default function App() {
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
+  const [globalTeamMode, setGlobalTeamMode] = useState(false);
+  const [globalMembers, setGlobalMembers] = useState([]);
+  const [globalTeamLoading, setGlobalTeamLoading] = useState(false);
+  const [globalTeamError, setGlobalTeamError] = useState("");
   const [toast, setToast] = useState("");
   const [storageError, setStorageError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1341,6 +1371,28 @@ export default function App() {
   async function handleTeamMemberSave(changes) {
     const member = editingMember;
     if (!member?.authUid) throw new Error("Este usuário não tem um vínculo Firebase que possa ser editado.");
+    if (globalTeamMode) {
+      const companyAdmins = globalMembers.filter((person) =>
+        person.companyId === member.companyId && person.role === "Administrador");
+      if (member.role === "Administrador" && changes.role !== "Administrador" && companyAdmins.length === 1) {
+        throw new Error("Mantenha pelo menos uma pessoa administradora nesta empresa.");
+      }
+      const result = await updatePlatformAdminTeamMember(
+        user.uid,
+        member.companyId,
+        member.authUid,
+        changes,
+      );
+      setGlobalMembers((current) => current.map((person) =>
+        person.companyId === result.member.companyId && person.authUid === result.member.authUid
+          ? result.member
+          : person));
+      if (member.companyId === membership?.companyId) saveUpdatedMember(result.member);
+      if (member.authUid === user.uid) setMembership(result.membership);
+      setEditingMember(null);
+      setToast(`Os dados de ${result.member.name} foram atualizados.`);
+      return;
+    }
     if (member.role === "Administrador" && changes.role !== "Administrador"
       && data.team.filter((person) => person.role === "Administrador").length === 1) {
       throw new Error("Mantenha pelo menos uma pessoa administradora na empresa.");
@@ -1352,6 +1404,24 @@ export default function App() {
     if (member.authUid === user.uid) setMembership(result.membership);
     setEditingMember(null);
     setToast(`Os dados de ${result.member.name} foram atualizados.`);
+  }
+
+  async function toggleGlobalTeam() {
+    if (globalTeamMode) {
+      setGlobalTeamMode(false);
+      return;
+    }
+    setGlobalTeamMode(true);
+    setGlobalTeamLoading(true);
+    setGlobalTeamError("");
+    try {
+      setGlobalMembers(await loadPlatformAdminTeamMembers(user.uid));
+    } catch (error) {
+      console.error("Não foi possível carregar a lista global de usuários.", error);
+      setGlobalTeamError(error.message || "Não foi possível carregar os usuários de todas as empresas.");
+    } finally {
+      setGlobalTeamLoading(false);
+    }
   }
 
   async function handleAccountSave(values) {
@@ -1482,7 +1552,19 @@ export default function App() {
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
           }, "Separação para guardar e investir salva.")} />}
           {currentPage === "services" && <ServicesPage {...common} onNew={() => { setEditingService(null); setDialogType("service"); }} onEdit={(service) => { setEditingService(service); setDialogType("service"); }} onDelete={(service) => deleteItem("services", service, `Excluir o serviço "${service.name}"?`)} onToggle={toggleService} />}
-          {currentPage === "team" && <TeamPage {...common} onNew={() => setDialogType("member")} onDelete={deleteMember} onEdit={setEditingMember} canManageUsers={membership?.canManageUsers === true} />}
+          {currentPage === "team" && <TeamPage
+            {...common}
+            onNew={() => setDialogType("member")}
+            onDelete={deleteMember}
+            onEdit={setEditingMember}
+            canManageUsers={membership?.canManageUsers === true}
+            platformAdmin={platformAdmin}
+            globalTeamMode={globalTeamMode}
+            globalMembers={globalMembers}
+            globalTeamLoading={globalTeamLoading}
+            globalTeamError={globalTeamError}
+            onToggleGlobalTeam={toggleGlobalTeam}
+          />}
         </main>
         <footer className="page-footer"><span>Ascend Gestão</span><span>Uma operação mais conectada.</span></footer>
       </div>

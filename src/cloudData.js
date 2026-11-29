@@ -1,4 +1,4 @@
-import { collection, deleteDoc, doc, getDoc, getFirestore, onSnapshot, query, runTransaction, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, getFirestore, onSnapshot, query, runTransaction, setDoc, updateDoc } from "firebase/firestore";
 import { firebaseApp } from "./firebase.js";
 import { createCompanyMembership, resolveTeamCompanyId } from "./membership.js";
 
@@ -36,10 +36,69 @@ function getCompanyTeamCollection(database, companyId) {
   return collection(database, COMPANIES_COLLECTION, companyId, "team");
 }
 
+function getTeamDirectoryMember(member, uid, canManageUsers) {
+  const name = typeof member.name === "string" && member.name.trim() ? member.name.trim() : "Usuário";
+  const roles = ["Administrador", "Financeiro", "Operações", "Leitura", "Membro"];
+  const role = canManageUsers
+    ? "Administrador"
+    : roles.includes(member.role) && member.role !== "Administrador" ? member.role : "Membro";
+  const normalizedUsername = typeof member.username === "string"
+    ? member.username.trim().toLocaleLowerCase("en-US")
+    : "";
+  const username = /^[a-z0-9][a-z0-9._-]{2,63}$/.test(normalizedUsername) ? normalizedUsername : "";
+  return {
+    id: typeof member.id === "string" && member.id ? member.id : `user-${uid}`,
+    name,
+    username,
+    email: typeof member.email === "string" ? member.email : "",
+    role,
+    initials: getInitials(name),
+    tone: typeof member.tone === "string" ? member.tone : "avatar-blue",
+    status: typeof member.status === "string" ? member.status : "Ativo",
+    authUid: uid,
+  };
+}
+
 export async function loadPlatformAdminAccess(uid) {
   if (!uid) return false;
   const snapshot = await getDoc(doc(getDatabase(), PLATFORM_ADMINS_COLLECTION, uid));
   return snapshot.exists() && snapshot.data().active === true;
+}
+
+async function syncLegacyTeamDirectory(uid, validateData) {
+  const database = getDatabase();
+  const membershipDocument = doc(database, MEMBERSHIPS_COLLECTION, uid);
+
+  await runTransaction(database, async (transaction) => {
+    const membershipSnapshot = await transaction.get(membershipDocument);
+    if (!membershipSnapshot.exists()) return;
+    const membership = membershipSnapshot.data();
+    if (membership.active !== true || membership.canManageUsers !== true) return;
+
+    const companyId = getCompanyId(membership);
+    const companyDocument = getCompanyDocument(database, companyId);
+    const teamCollection = getCompanyTeamCollection(database, companyId);
+    const companySnapshot = await transaction.get(companyDocument);
+    if (!companySnapshot.exists()) return;
+    const teamSnapshot = await transaction.get(query(teamCollection));
+    const indexedUids = new Set(teamSnapshot.docs.map((snapshot) => snapshot.id));
+    const legacyMembers = validateData(companySnapshot.data()).team.filter((member) =>
+      typeof member.authUid === "string" && member.authUid && !indexedUids.has(member.authUid));
+    if (!legacyMembers.length) return;
+
+    const memberMemberships = await Promise.all(legacyMembers.map((member) =>
+      transaction.get(doc(database, MEMBERSHIPS_COLLECTION, member.authUid))));
+    legacyMembers.forEach((member, index) => {
+      const memberMembership = memberMemberships[index];
+      if (!memberMembership.exists()) return;
+      const memberData = memberMembership.data();
+      if (memberData.companyId !== companyId || memberData.active !== true) return;
+      transaction.set(
+        doc(teamCollection, member.authUid),
+        getTeamDirectoryMember(member, member.authUid, memberData.canManageUsers === true),
+      );
+    });
+  });
 }
 
 export async function loadCloudData(uid, loadFallback, afterMigration, validateData) {
@@ -92,7 +151,96 @@ export async function loadCloudData(uid, loadFallback, afterMigration, validateD
   });
 
   if (createdCompanyData) afterMigration(uid);
+  await syncLegacyTeamDirectory(uid, validateData);
   return data;
+}
+
+export async function loadCloudPlatformTeamMembers(uid) {
+  if (!uid) throw new Error("Não há uma sessão autenticada para listar usuários.");
+  const database = getDatabase();
+  const platformAdminSnapshot = await getDoc(doc(database, PLATFORM_ADMINS_COLLECTION, uid));
+  if (!platformAdminSnapshot.exists() || platformAdminSnapshot.data().active !== true) {
+    throw new Error("Esta conta não tem acesso à lista global de usuários.");
+  }
+
+  const membershipsSnapshot = await getDocs(collection(database, MEMBERSHIPS_COLLECTION));
+  const companyIds = [...new Set(membershipsSnapshot.docs
+    .map((snapshot) => snapshot.data().companyId)
+    .filter((companyId) => typeof companyId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(companyId)))];
+  const teamSnapshots = await Promise.all(companyIds.map((companyId) =>
+    getDocs(query(getCompanyTeamCollection(database, companyId)))));
+  const directoryByPath = new Map(teamSnapshots.flatMap((snapshot) =>
+    snapshot.docs.map((memberSnapshot) => [memberSnapshot.ref.path, memberSnapshot.data()])));
+
+  return membershipsSnapshot.docs
+    .map((snapshot) => {
+      const membership = snapshot.data();
+      const companyId = membership.companyId;
+      if (typeof companyId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(companyId)) return null;
+      const directoryPath = `${COMPANIES_COLLECTION}/${companyId}/team/${snapshot.id}`;
+      const directoryMember = directoryByPath.get(directoryPath) || {};
+      const member = getTeamDirectoryMember({
+        ...directoryMember,
+        name: directoryMember.name || membership.usuario,
+        status: membership.active === true ? directoryMember.status : "Inativo",
+      }, snapshot.id, membership.canManageUsers === true);
+      return { ...member, companyId, profileIndexed: Boolean(directoryByPath.has(directoryPath)) };
+    })
+    .filter(Boolean)
+    .sort((left, right) => left.companyId.localeCompare(right.companyId) || left.name.localeCompare(right.name));
+}
+
+export async function updateCloudPlatformTeamMember(adminUid, companyId, memberUid, changes) {
+  if (!adminUid || !companyId || !memberUid) throw new Error("Selecione uma conta válida para editar.");
+  if (typeof changes.name !== "string" || !changes.name.trim()) throw new Error("Informe o nome do usuário.");
+  if (!["Administrador", "Financeiro", "Operações", "Leitura", "Membro"].includes(changes.role)) {
+    throw new Error("Selecione uma função válida.");
+  }
+
+  const database = getDatabase();
+  const adminDocument = doc(database, PLATFORM_ADMINS_COLLECTION, adminUid);
+  const memberMembershipDocument = doc(database, MEMBERSHIPS_COLLECTION, memberUid);
+  const memberDocument = doc(getCompanyTeamCollection(database, companyId), memberUid);
+
+  return runTransaction(database, async (transaction) => {
+    const adminSnapshot = await transaction.get(adminDocument);
+    const membershipSnapshot = await transaction.get(memberMembershipDocument);
+    const memberSnapshot = await transaction.get(memberDocument);
+    if (!adminSnapshot.exists() || adminSnapshot.data().active !== true) {
+      throw new Error("Esta conta não tem permissão para gerenciar usuários globalmente.");
+    }
+    if (!membershipSnapshot.exists()) throw new Error("O vínculo Firebase deste usuário não foi encontrado.");
+    const membership = membershipSnapshot.data();
+    if (membership.companyId !== companyId) throw new Error("A empresa deste usuário mudou. Atualize a lista e tente novamente.");
+    if (membership.active !== true) throw new Error("Não é possível editar um usuário inativo.");
+    if (!memberSnapshot.exists()) {
+      throw new Error("O perfil deste usuário ainda não foi indexado. Peça a um administrador da empresa para entrar no app e sincronizar a equipe.");
+    }
+
+    const currentMember = { ...memberSnapshot.data(), authUid: memberUid };
+    const updatedMember = {
+      ...getTeamDirectoryMember(currentMember, memberUid, membership.canManageUsers === true),
+      name: changes.name.trim(),
+      role: changes.role,
+      initials: getInitials(changes.name.trim()),
+    };
+    const membershipChanges = {
+      usuario: updatedMember.name,
+      canManageUsers: updatedMember.role === "Administrador",
+    };
+
+    transaction.update(memberDocument, {
+      name: updatedMember.name,
+      initials: updatedMember.initials,
+      role: updatedMember.role,
+    });
+    transaction.update(memberMembershipDocument, membershipChanges);
+
+    return {
+      member: { ...updatedMember, companyId },
+      membership: { ...membership, ...membershipChanges },
+    };
+  });
 }
 
 export async function createCloudService(uid, service) {
@@ -214,6 +362,10 @@ export async function createCloudTeamMember(currentUid, username, password, memb
       const next = update(current, { ...member, authUid: newUid });
       transaction.set(newMembership, newMembershipData);
       transaction.set(companyDocument, next);
+      transaction.set(
+        doc(getCompanyTeamCollection(database, companyId), newUid),
+        { ...member, authUid: newUid },
+      );
       return { data: next };
     });
     return { data, uid: newUid, username: username.trim().toLocaleLowerCase("en-US"), companyId };

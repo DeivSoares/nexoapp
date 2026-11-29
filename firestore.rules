@@ -42,7 +42,8 @@ service cloud.firestore {
         && request.resource.data.id is string
         && request.resource.data.name is string
         && request.resource.data.username is string
-        && request.resource.data.username.matches('^[a-z0-9][a-z0-9._-]{2,63}$')
+        && (request.resource.data.username == ''
+          || request.resource.data.username.matches('^[a-z0-9][a-z0-9._-]{2,63}$'))
         && request.resource.data.email is string
         && request.resource.data.role is string
         && request.resource.data.initials is string
@@ -54,7 +55,7 @@ service cloud.firestore {
 
     match /companyMemberships/{userId} {
       allow read: if isSignedIn()
-        && (request.auth.uid == userId || managesCompanyUsers(resource.data.companyId));
+        && (request.auth.uid == userId || managesCompanyUsers(resource.data.companyId) || isPlatformAdmin());
       allow create: if request.resource.data.keys().hasOnly(['companyId', 'active', 'canManageUsers', 'usuario'])
         && request.resource.data.keys().hasAll(['companyId', 'active', 'canManageUsers'])
         && request.resource.data.companyId is string
@@ -64,6 +65,15 @@ service cloud.firestore {
         && (managesCompanyUsers(request.resource.data.companyId)
           || isPlatformAdmin());
       allow update: if managesCompanyUsers(resource.data.companyId)
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.active == resource.data.active
+        && request.resource.data.canManageUsers is bool
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['canManageUsers', 'usuario'])
+        && (request.resource.data.canManageUsers == resource.data.canManageUsers
+          || teamDocumentRoleMatchesMembership(userId))
+        && request.resource.data.keys().hasOnly(['companyId', 'active', 'canManageUsers', 'usuario', 'photoUrl'])
+        && (!request.resource.data.keys().hasAny(['usuario']) || request.resource.data.usuario is string);
+      allow update: if isPlatformAdmin()
         && request.resource.data.companyId == resource.data.companyId
         && request.resource.data.active == resource.data.active
         && request.resource.data.canManageUsers is bool
@@ -98,14 +108,14 @@ service cloud.firestore {
     }
 
     match /companies/{companyId}/team/{userId} {
-      allow read: if belongsToCompany(companyId);
+      allow read: if belongsToCompany(companyId) || isPlatformAdmin();
       allow create: if validTeamMember(userId)
         && (isPlatformAdmin()
           || (isSignedIn() && request.auth.uid == userId && belongsToCompany(companyId))
           || managesCompanyUsers(companyId))
         && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.companyId == companyId
         && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.active == true;
-      allow update: if managesCompanyUsers(companyId)
+      allow update: if (managesCompanyUsers(companyId) || isPlatformAdmin())
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'role', 'initials', 'username'])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['username'])
           || request.auth.uid == userId)
