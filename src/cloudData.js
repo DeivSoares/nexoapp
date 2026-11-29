@@ -68,33 +68,51 @@ export async function loadPlatformAdminAccess(uid) {
 async function syncLegacyTeamDirectory(uid, validateData) {
   const database = getDatabase();
   const membershipDocument = doc(database, MEMBERSHIPS_COLLECTION, uid);
+  const membershipSnapshot = await getDoc(membershipDocument);
+  if (!membershipSnapshot.exists()) return;
+  const initialMembership = membershipSnapshot.data();
+  if (initialMembership.active !== true || initialMembership.canManageUsers !== true) return;
+
+  const companyId = getCompanyId(initialMembership);
+  const companyDocument = getCompanyDocument(database, companyId);
+  const teamCollection = getCompanyTeamCollection(database, companyId);
+  const [companySnapshot, teamSnapshot] = await Promise.all([
+    getDoc(companyDocument),
+    getDocs(query(teamCollection)),
+  ]);
+  if (!companySnapshot.exists()) return;
+  const indexedUids = new Set(teamSnapshot.docs.map((snapshot) => snapshot.id));
+  const initialMembers = validateData(companySnapshot.data()).team.filter((member) =>
+    typeof member.authUid === "string" && member.authUid && !indexedUids.has(member.authUid));
+  if (!initialMembers.length) return;
 
   await runTransaction(database, async (transaction) => {
-    const membershipSnapshot = await transaction.get(membershipDocument);
-    if (!membershipSnapshot.exists()) return;
-    const membership = membershipSnapshot.data();
-    if (membership.active !== true || membership.canManageUsers !== true) return;
-
-    const companyId = getCompanyId(membership);
-    const companyDocument = getCompanyDocument(database, companyId);
-    const teamCollection = getCompanyTeamCollection(database, companyId);
+    const managerSnapshot = await transaction.get(membershipDocument);
+    if (!managerSnapshot.exists()) return;
+    const managerMembership = managerSnapshot.data();
+    if (managerMembership.active !== true || managerMembership.canManageUsers !== true
+      || getCompanyId(managerMembership) !== companyId) return;
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) return;
-    const teamSnapshot = await transaction.get(query(teamCollection));
-    const indexedUids = new Set(teamSnapshot.docs.map((snapshot) => snapshot.id));
-    const legacyMembers = validateData(companySnapshot.data()).team.filter((member) =>
+    const currentMembers = validateData(companySnapshot.data()).team.filter((member) =>
       typeof member.authUid === "string" && member.authUid && !indexedUids.has(member.authUid));
+    const legacyMembers = currentMembers.filter((member) =>
+      initialMembers.some((initialMember) => initialMember.authUid === member.authUid));
     if (!legacyMembers.length) return;
 
+    const memberDocuments = legacyMembers.map((member) => doc(teamCollection, member.authUid));
+    const existingTeamDocuments = await Promise.all(memberDocuments.map((memberDocument) =>
+      transaction.get(memberDocument)));
     const memberMemberships = await Promise.all(legacyMembers.map((member) =>
       transaction.get(doc(database, MEMBERSHIPS_COLLECTION, member.authUid))));
     legacyMembers.forEach((member, index) => {
+      if (existingTeamDocuments[index].exists()) return;
       const memberMembership = memberMemberships[index];
       if (!memberMembership.exists()) return;
       const memberData = memberMembership.data();
       if (memberData.companyId !== companyId || memberData.active !== true) return;
       transaction.set(
-        doc(teamCollection, member.authUid),
+        memberDocuments[index],
         getTeamDirectoryMember(member, member.authUid, memberData.canManageUsers === true),
       );
     });
@@ -121,14 +139,19 @@ export async function loadCloudData(uid, loadFallback, afterMigration, validateD
       const data = validateData(companySnapshot.data());
       if (data.services.length) {
         const servicesCollection = getCompanyServicesCollection(database, getCompanyId(membershipSnapshot.data()));
-        const servicesSnapshot = await transaction.get(query(servicesCollection));
-        const existingIds = new Set(servicesSnapshot.docs.map((serviceSnapshot) => serviceSnapshot.id));
-        for (const service of data.services) {
-          const serviceId = typeof service.id === "string" && service.id ? service.id : `service-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
-          if (!existingIds.has(serviceId)) {
-            transaction.set(doc(servicesCollection, serviceId), { ...service, id: serviceId });
-          }
-        }
+        const services = data.services.map((service) => {
+          const serviceId = typeof service.id === "string" && service.id
+            ? service.id
+            : `service-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
+          return { ...service, id: serviceId };
+        });
+        const uniqueServices = [...new Map(services.map((service) => [service.id, service])).values()];
+        const serviceDocuments = uniqueServices.map((service) => doc(servicesCollection, service.id));
+        const serviceSnapshots = await Promise.all(serviceDocuments.map((serviceDocument) =>
+          transaction.get(serviceDocument)));
+        uniqueServices.forEach((service, index) => {
+          if (!serviceSnapshots[index].exists()) transaction.set(serviceDocuments[index], service);
+        });
         const migratedData = { ...data, services: [] };
         transaction.set(companyDocument, migratedData);
         return migratedData;
