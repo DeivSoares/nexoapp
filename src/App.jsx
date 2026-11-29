@@ -1267,14 +1267,18 @@ export default function App() {
 
     try {
       await writeQueueRef.current;
-      const next = await deleteTeamMemberAccount(user.uid, member.authUid, (current) => {
-        const team = current.team.filter((person) => person.id !== member.id);
+      const result = await deleteTeamMemberAccount(user.uid, member, (current) => {
+        const team = current.team.filter((person) =>
+          person.authUid !== member.authUid && person.id !== member.id);
         if (team.length === current.team.length) return current;
         return addActivity({ ...current, team }, `${member.name} foi removido da equipe`, "orange");
       });
+      const next = result.data;
       dataRef.current = next;
       setData(next);
-      setToast(`${member.name} foi removido da equipe e perdeu o vínculo com a empresa.`);
+      setToast(result.membershipRemoved
+        ? `${member.name} foi removido da equipe e perdeu o vínculo com a empresa.`
+        : `${member.name} foi removido da lista. O vínculo Firebase não foi alterado; confira a conta em Authentication > Users se necessário.`);
     } catch (error) {
       console.error("Não foi possível remover o membro da equipe no Firebase.", error);
       setToast(error.message || "Não foi possível remover o membro. Verifique sua conexão e as regras do Firestore.");

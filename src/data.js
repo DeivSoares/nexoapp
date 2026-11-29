@@ -101,10 +101,10 @@ export async function createTeamMemberAccount(uid, username, password, member, u
   }
 }
 
-export async function deleteTeamMemberAccount(uid, memberUid, update) {
+export async function deleteTeamMemberAccount(uid, member, update) {
   const { deleteCloudTeamMember } = await import("./cloudData.js");
   try {
-    return await deleteCloudTeamMember(uid, memberUid, update, validateData);
+    return await deleteCloudTeamMember(uid, member, update, validateData);
   } catch (error) {
     throw getCloudDataError(error, "remoção do membro");
   }

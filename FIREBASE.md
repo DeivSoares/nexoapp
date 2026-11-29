@@ -62,7 +62,7 @@ O usuário que realiza o cadastro precisa ter `canManageUsers: true` no próprio
 
 As contas criadas por essa tela não recebem e-mail de recuperação, porque usam e-mails técnicos. O administrador deve redefinir senhas pelo Firebase Console. A função **Administrador** permite criar usuários; as funções não restringem o acesso às outras telas do app.
 
-Ao remover um membro criado pelo Ascend, o app exclui em uma transação o registro da equipe e `companyMemberships/{UID}`. Para essa operação, as regras permitem que um administrador autorizado leia vínculos apenas da própria empresa. A pessoa perde acesso aos dados da empresa e a sessão aberta é encerrada quando o Firestore detecta a remoção. A conta de autenticação permanece em **Authentication → Users** e pode ser excluída manualmente pelo administrador; a exclusão de outras contas do Firebase Authentication exige acesso administrativo de servidor e não é feita pelo app web. Membros antigos sem UID salvo podem ser removidos da lista, mas precisam ter o vínculo e a conta revogados manualmente no Console.
+Ao remover um membro com UID, o app exclui o registro da equipe e, se o vínculo existir e pertencer à empresa, também exclui `companyMemberships/{UID}`. Se o vínculo já tiver sido apagado diretamente no Console, o app ainda remove o registro restante da equipe e avisa que o vínculo não foi alterado. A conta de autenticação permanece em **Authentication → Users** e pode ser excluída manualmente; a exclusão de outras contas do Firebase Authentication exige acesso administrativo de servidor e não é feita pelo app web. Membros antigos sem UID salvo podem ser removidos da lista, mas precisam ter o vínculo e a conta revogados manualmente no Console.
 
 ### Vincular contas que já existem
 

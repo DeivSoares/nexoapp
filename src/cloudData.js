@@ -409,54 +409,67 @@ export async function createCloudTeamMember(currentUid, username, password, memb
   }
 }
 
-export async function deleteCloudTeamMember(currentUid, memberUid, update, validateData) {
+export async function deleteCloudTeamMember(currentUid, member, update, validateData) {
   if (!currentUid) throw new Error("Não há uma sessão autenticada para gerenciar a equipe.");
-  if (!memberUid) throw new Error("Este membro não possui um UID Firebase associado. Remova a conta antiga pelo Firebase Console.");
+  if (!member?.authUid) throw new Error("Este membro não possui um UID Firebase associado. Remova a conta antiga pelo Firebase Console.");
 
   const database = getDatabase();
+  const memberUid = member.authUid;
   const managerMembership = doc(database, MEMBERSHIPS_COLLECTION, currentUid);
   const memberMembership = doc(database, MEMBERSHIPS_COLLECTION, memberUid);
+  const managerSnapshot = await getDoc(managerMembership);
+  if (!managerSnapshot.exists()) throw new Error("Seu usuário não possui uma associação de empresa.");
+  const managerData = managerSnapshot.data();
+  if (managerData.active !== true || managerData.canManageUsers !== true) {
+    throw new Error("Sua conta não tem permissão para remover usuários da equipe.");
+  }
+  const companyId = getCompanyId(managerData);
 
+  let memberMembershipSnapshot = null;
+  try {
+    memberMembershipSnapshot = await getDoc(memberMembership);
+  } catch (error) {
+    if (error?.code !== "permission-denied") throw error;
+  }
+  const removeMembership = memberMembershipSnapshot?.exists()
+    && memberMembershipSnapshot.data().companyId === companyId;
+
+  const teamMemberDocument = doc(getCompanyTeamCollection(database, companyId), memberUid);
+  const companyDocument = getCompanyDocument(database, companyId);
   return runTransaction(database, async (transaction) => {
-    const managerSnapshot = await transaction.get(managerMembership);
-    const memberSnapshot = await transaction.get(memberMembership);
-    if (!managerSnapshot.exists()) throw new Error("Seu usuário não possui uma associação de empresa.");
-    const managerData = managerSnapshot.data();
-    if (managerData.active !== true || managerData.canManageUsers !== true) {
-      throw new Error("Sua conta não tem permissão para remover usuários da equipe.");
-    }
-
-    const companyId = getCompanyId(managerData);
-    if (!memberSnapshot.exists()) throw new Error("O vínculo Firebase deste membro não foi encontrado.");
-    if (getCompanyId(memberSnapshot.data()) !== companyId) {
-      throw new Error("Este membro não pertence à empresa vinculada à sua conta.");
-    }
-
-    const teamMemberDocument = doc(getCompanyTeamCollection(database, companyId), memberUid);
-    const companyDocument = getCompanyDocument(database, companyId);
+    const currentManagerSnapshot = await transaction.get(managerMembership);
     const teamMemberSnapshot = await transaction.get(teamMemberDocument);
     const companySnapshot = await transaction.get(companyDocument);
+    if (!currentManagerSnapshot.exists()) throw new Error("Seu usuário não possui uma associação de empresa.");
+    const currentManagerData = currentManagerSnapshot.data();
+    if (currentManagerData.active !== true || currentManagerData.canManageUsers !== true
+      || getCompanyId(currentManagerData) !== companyId) {
+      throw new Error("Sua permissão para remover usuários da equipe foi alterada.");
+    }
     if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
 
     const current = validateData(companySnapshot.data());
-    const legacyTeamIds = new Set(current.team.map((member) => member.id));
-    const next = teamMemberSnapshot.exists()
-      ? update({
-        ...current,
-        team: current.team.some((member) => member.authUid === memberUid)
-          ? current.team
-          : [...current.team, { ...teamMemberSnapshot.data(), authUid: memberUid }],
-      })
-      : update(current);
-    if (next === current) throw new Error("O membro não foi encontrado na equipe da empresa.");
+    const containsMember = current.team.some((person) =>
+      person.authUid === memberUid || person.id === member.id);
+    if (!teamMemberSnapshot.exists() && !containsMember) {
+      throw new Error("O membro não foi encontrado na equipe da empresa.");
+    }
 
-    const nextCompanyData = teamMemberSnapshot.exists()
-      ? { ...next, team: next.team.filter((member) => legacyTeamIds.has(member.id)) }
-      : next;
-    transaction.set(companyDocument, nextCompanyData);
+    const updateInput = teamMemberSnapshot.exists() && !current.team.some((person) => person.id === member.id)
+      ? { ...current, team: [...current.team, { ...teamMemberSnapshot.data(), id: member.id, authUid: memberUid }] }
+      : current;
+    const updated = update(updateInput);
+    const directoryId = teamMemberSnapshot.exists() ? teamMemberSnapshot.data().id : null;
+    const next = {
+      ...updated,
+      team: updated.team.filter((person) =>
+        person.authUid !== memberUid && person.id !== member.id && (!directoryId || person.id !== directoryId)),
+    };
+
+    transaction.set(companyDocument, next);
     if (teamMemberSnapshot.exists()) transaction.delete(teamMemberDocument);
-    transaction.delete(memberMembership);
-    return next;
+    if (removeMembership) transaction.delete(memberMembership);
+    return { data: next, membershipRemoved: Boolean(removeMembership) };
   });
 }
 
