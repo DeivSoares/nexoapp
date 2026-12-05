@@ -45,6 +45,7 @@ import { getUserProfile, validateProfilePhotoUrl } from "./profile.js";
 import { usernameToFirebaseEmail } from "./auth.js";
 import { getCompanyBusinessAccess } from "./membership.js";
 import { billingSnapshot, getBillingChanges } from "./billingReview.js";
+import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
@@ -1621,7 +1622,7 @@ export default function App() {
             <button className="theme-toggle" type="button" onClick={() => setTheme((current) => current === "light" ? "dark" : "light")} aria-label={`Ativar tema ${theme === "light" ? "escuro" : "claro"}`} title={`Ativar tema ${theme === "light" ? "escuro" : "claro"}`} aria-pressed={theme === "dark"}>
               <span aria-hidden="true">{theme === "light" ? "☾" : "☀"}</span><span className="theme-toggle-label">{theme === "light" ? "Dark" : "Light"}</span>
             </button>
-            <button className="icon-button notification-button" type="button" aria-label="Notificações"><span aria-hidden="true">♧</span><i /></button>
+            {membership?.active === true && <RenewalNotifications key={membership.companyId} clients={data.clients} onOpenClient={setViewingClientId} />}
             <ProfileAvatar profile={profile} className="top-avatar" />
           </div>
         </header>

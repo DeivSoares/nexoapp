@@ -13,6 +13,7 @@ import {
   getReceivableTotal,
   getRevenueTotal,
   getUpcomingRenewals,
+  getRenewalNotifications,
   getClientContracts,
   isRenewalDue,
   removeClientRevenue,
@@ -397,4 +398,30 @@ test("monthly income includes active recurring revenue while history uses confir
   assert.equal(getMonthlyIncome(transactions, "2026-10"), 350);
   assert.equal(getConfirmedIncome(transactions, "2026-10"), 100);
   assert.equal(getConfirmedIncome(transactions, "2026-11"), 0);
+});
+
+test("avisos de renovação incluem vencidos, hoje e o limite de 10 dias por contrato", () => {
+  const today = new Date(2026, 11, 5, 12);
+  const contracts = [
+    { id: "next", renewal: "2026-12-15", plan: "Bot", status: "ATIVO" },
+    { id: "old", renewal: "2026-11-30", status: "ATIVO" },
+    { id: "today", renewal: "2026-12-05", status: "PRAZO 0 DIAS" },
+    { id: "far", renewal: "2026-12-16", status: "ATIVO" },
+    { id: "cancelled", renewal: "2026-12-05", status: "CANCELADO" },
+    { id: "inactive", renewal: "2026-12-05", status: "Inativo" },
+    { id: "invalid", renewal: "2026-11-31", status: "ATIVO" },
+    { id: "missing", status: "ATIVO" },
+  ];
+  const alerts = getRenewalNotifications([{ ...client, contracts }], today);
+  assert.deepEqual(alerts.map(({ contractId, type }) => [contractId, type]), [
+    ["old", "overdue"], ["today", "today"], ["next", "upcoming"],
+  ]);
+  assert.equal(alerts[2].clientId, client.id);
+  assert.equal(alerts[2].contractName, "Bot");
+});
+
+test("renovação confirmada para fora da janela retira o aviso, inclusive em clientes legados", () => {
+  const today = new Date(2026, 11, 5, 12);
+  assert.equal(getRenewalNotifications([{ ...client, renewal: "2026-12-05", status: "ATIVO" }], today).length, 1);
+  assert.deepEqual(getRenewalNotifications([{ ...client, renewal: "2027-01-05", status: "ATIVO" }], today), []);
 });

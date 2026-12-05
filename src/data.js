@@ -635,6 +635,24 @@ export function getDateInDays(days) {
   return dateInDays(days);
 }
 
+
+// Avisos calculados a partir dos contratos da empresa, sem gravar no Firestore.
+export function getRenewalNotifications(clients, today = new Date()) {
+  return clients.flatMap((client) => getClientContracts(client).flatMap((contract, index) => {
+    if (isCancelledClient(contract) || isInactiveClient(contract)) return [];
+    const days = daysUntilRenewal(contract.renewal, today);
+    if (days === null || days > RENEWAL_WINDOW_DAYS) return [];
+    return [{
+      clientId: client.id,
+      contractId: contract.id ?? index,
+      clientName: client.company || client.name || "Cliente",
+      contractName: contract.plan || contract.serviceType || "Contrato",
+      renewal: contract.renewal,
+      type: days < 0 ? "overdue" : days === 0 ? "today" : "upcoming",
+    }];
+  })).sort((first, second) => first.renewal.localeCompare(second.renewal));
+}
+
 export function getUpcomingRenewals(clients, days = 10, today = new Date()) {
   const todayKey = localDateString(today);
   const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate());
