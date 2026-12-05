@@ -8,7 +8,9 @@ export function reminderWindow(now = new Date()) {
   const today = parts.year + "-" + parts.month + "-" + parts.day;
   const later = new Date(today + "T00:00:00Z");
   later.setUTCDate(later.getUTCDate() + 3);
-  return new Map([[today, "today"], [later.toISOString().slice(0, 10), "threeDays"]]);
+  const tomorrow = new Date(today + "T00:00:00Z");
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  return new Map([[today, "today"], [tomorrow.toISOString().slice(0, 10), "oneDay"], [later.toISOString().slice(0, 10), "threeDays"]]);
 }
 
 function reminderKey(entry, company, timing) {
@@ -26,7 +28,7 @@ export function settledReminderKeys(entries, company, requested) {
   for (const entry of entries) {
     if (!isMonthlyInvoice(entry)) continue;
     const isPaid = ["recebido", "pago"].includes(String(entry.status ?? "").trim().toLowerCase());
-    for (const timing of ["today", "threeDays"]) {
+    for (const timing of ["today", "oneDay", "threeDays"]) {
       const key = reminderKey(entry,company,timing);
       if (want.has(key)) (isPaid ? paid : unresolved).add(key);
     }
@@ -50,6 +52,17 @@ export function reminderCandidates(entries, company, now = new Date()) {
   });
 }
 
+export function manualReminderCandidate(entries, company, command) {
+  const matching = entries.filter(entry => entry.id === command.entryId && entry.date === command.dueDate);
+  if (matching.length !== 1) return null;
+  const entry = matching[0];
+  const status = String(entry.status ?? "").trim().toLowerCase();
+  if (!isMonthlyInvoice(entry) || !Number.isFinite(Number(entry.amount)) || Number(entry.amount) <= 0
+    || !["ativo","pendente","expirado","vencido","em atraso"].includes(status) && !/^prazo \d+ dias$/.test(status)) return null;
+  const key = reminderKey(entry, company, "manual:" + command.id);
+  return { key, contactId:entry.clientId, dueDate:entry.date, timing:"manual", settlementKey:reminderKey(entry,company,"today") };
+}
+
 export function labelForReminder(approvedClients, contactId) {
   if (!Array.isArray(approvedClients)) return "";
   const client = approvedClients.find(entry => entry?.id === contactId);
@@ -59,6 +72,6 @@ export function labelForReminder(approvedClients, contactId) {
 
 export function reminderForContact(candidate, contact) {
   if (!contact || contact.enabled !== true || typeof contact.discordUserId !== "string" || !/^[1-9]\d{16,19}$/.test(contact.discordUserId)) return null;
-  const { key, dueDate, timing } = candidate;
-  return { key, dueDate, timing, discordUserId: contact.discordUserId };
+  const { key, dueDate, timing, settlementKey } = candidate;
+  return { key, dueDate, timing, discordUserId: contact.discordUserId, ...(settlementKey ? {settlementKey} : {}) };
 }

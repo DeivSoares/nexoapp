@@ -47,7 +47,7 @@ export function makeDiscordMessage(template, reminder, preview = false) {
   const value = normalizeDiscordTemplate(template);
   const date = reminder.dueDate.split("-").reverse().join("/");
   const replace = input => input.replace(/\{\{(data_vencimento|quando_vence)\}\}/g,
-    (_, key) => key === "data_vencimento" ? date : reminder.timing === "today" ? "hoje" : "em três dias");
+    (_, key) => key === "data_vencimento" ? date : ({ today:"hoje", oneDay:"amanhã", threeDays:"em três dias", manual:"na data indicada" })[reminder.timing] ?? "na data indicada");
   const tag = "[TESTE] Prévia do Ascend. Dados fictícios.";
   if (value.format === "text") return { content: (preview ? tag + "\n\n" : "") + replace(value.text) };
   const embed = { title: replace(value.title), description: replace(value.text), color: Number.parseInt(value.color.slice(1), 16) };

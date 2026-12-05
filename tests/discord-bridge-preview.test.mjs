@@ -12,6 +12,7 @@ import { createServer } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { reminderCandidates } from "../discord-reminder-model.mjs";
+import { billingSnapshot, reconcileApprovedBilling } from "../src/billingReview.js";
 
 test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado", async () => {
   const projectId = "demo-nexo-preview";
@@ -89,6 +90,49 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.deepEqual(await (await checkSettled([key,"f".repeat(64)])).json(),{settled:[key]});
     await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),ledgerPath),{transactions:[]}));
     assert.deepEqual(await (await checkSettled([key])).json(),{settled:[]});
+
+    // Simula contrato novo que nunca passou por uma revisão financeira.
+    const clients = [{id:"c-new",name:"Cliente fictício",monthly:100,renewal:"2030-12-06",status:"ATIVO"}];
+    const current = {transactions:[],approvedClients:[]};
+    const invoice = reconcileApprovedBilling(current,clients).transactions.find(x=>x.revenueKind==="monthly");
+    assert.ok(invoice);
+    assert.equal(invoice.id,reconcileApprovedBilling(current,clients).transactions[0].id);
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db=ctx.firestore();
+      await setDoc(doc(db,ledgerPath),current);
+      await setDoc(doc(db,"companies/alpha/data/main"),{billingRevision:1});
+      await setDoc(doc(db,"companies/alpha/discordBilling/source"),{revision:1,clients:billingSnapshot(clients)});
+      await setDoc(doc(db,"companies/alpha/discordReminderContacts/c-new"),{enabled:true,discordUserId:"123456789012345678"});
+    });
+    const actionPath="companies/alpha/discordReminderMessage/action";
+    const owner=env.authenticatedContext("demo-admin",{email:"deivsoares@nexoapp-b090f.firebaseapp.com"}).firestore();
+    const unauthorized=env.authenticatedContext("demo-admin",{email:"other@example.test"}).firestore();
+    const request={id,kind:"manual",dueDate:invoice.date,entryId:invoice.id,status:"queued",requestedAt:serverTimestamp(),requestedBy:"demo-admin"};
+    await assert.rejects(setDoc(doc(unauthorized,actionPath),request),{code:"permission-denied"});
+    const control=(route,authorized=true)=>fetch("http://127.0.0.1:"+port+"/discord-action/"+route,{
+      method:"POST",headers:authorized?{Authorization:"Bearer "+token}:{},signal:AbortSignal.timeout(5000),
+    });
+    await setDoc(doc(owner,actionPath),request);
+    assert.equal((await control("claim",false)).status,401);
+    assert.deepEqual(await (await control("claim-clear")).json(),{action:null});
+    assert.equal((await (await control("claim")).json()).action.kind,"manual");
+    assert.deepEqual(await (await control("claim")).json(),{action:null});
+    const response=await control("resolve/"+id);
+    assert.equal(response.status,200,errors);
+    const {reminder}=await response.json();
+    assert.equal(reminder.discordUserId,"123456789012345678");
+    assert.equal(reminder.clientLabel,"Cliente fictício");
+    assert.equal(reminder.timing,"manual");
+    assert.match(reminder.settlementKey,/^[a-f0-9]{64}$/);
+    // A baixa após a solicitação bloqueia a revalidação, sem precisar aprovar revisão.
+    await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),ledgerPath),{...current,transactions:[{...invoice,status:"Recebido"}]}));
+    assert.equal((await control("resolve/"+id)).status,404);
+    assert.equal((await control(id+"/not-eligible")).status,200);
+    const clearId="00000000-abcd-4321-aaaa-123456789abc";
+    await setDoc(doc(owner,actionPath),{...request,id:clearId,kind:"clear",entryId:"",dueDate:""});
+    assert.equal((await (await control("claim-clear")).json()).action.kind,"clear");
+    assert.equal((await control(clearId+"/cleared")).status,200);
+    assert.equal((await getDoc(doc(owner,actionPath))).data().status,"cleared");
   } finally {
     if(cp && cp.exitCode===null){cp.kill();await once(cp,"exit");}
     await env.cleanup();await deleteApp(app);

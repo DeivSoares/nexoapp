@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reminderCandidates, reminderForContact } from "./discord-reminder-model.mjs";
+import { manualReminderCandidate, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
 const now = new Date("2026-12-05T12:00:00Z");
 const bill = { id: "m1", clientId: "client-1", date: "2026-12-08", type: "income", revenueKind: "monthly", status: "PRAZO 3 DIAS", amount: 120 };
 test("only approved-ledger candidates on the configured São Paulo dates, starting at 9", () => {
@@ -19,4 +19,23 @@ test("no notice without recorded consent; projection contains no ledger fields",
   assert.equal(reminderForContact(job, { enabled:true, discordUserId:123456789012345678 }), null);
   const payload=reminderForContact(job, { enabled:true, discordUserId:"123456789012345678" });
   assert.deepEqual(Object.keys(payload).sort(), ["discordUserId","dueDate","key","timing"]);
+});
+
+test("antes do vencimento há D-3 e D-1 com chaves distintas; quitadas não entram",()=>{
+  const due={...bill,date:"2026-12-06"};
+  const [tomorrow]=reminderCandidates([due],"alpha",now);
+  assert.equal(tomorrow.timing,"oneDay");
+  assert.deepEqual(reminderCandidates([{...due,status:"Recebido"}],"alpha",now),[]);
+  assert.deepEqual(settledReminderKeys([{...due,status:"Recebido"}],"alpha",[tomorrow.key]),[tomorrow.key]);
+});
+
+test("manual só resolve o lançamento correto em aberto e respeita o ID de cada pedido",()=>{
+  const request={entryId:bill.id,dueDate:bill.date,id:"111"};
+  const a=manualReminderCandidate([bill],"alpha",request);
+  assert.equal(a.timing,"manual");
+  assert.notEqual(a.key,manualReminderCandidate([bill],"alpha",{...request,id:"222"}).key);
+  assert.equal(manualReminderCandidate([bill],"alpha",{...request,dueDate:"2026-12-22"}),null);
+  assert.equal(manualReminderCandidate([{...bill,status:"Recebido"}],"alpha",request),null);
+  assert.equal(manualReminderCandidate([{...bill,status:"Cancelado"}],"alpha",request),null);
+  assert.equal(reminderForContact(a,{enabled:false,discordUserId:"123456789012345678"}),null);
 });

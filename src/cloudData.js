@@ -33,6 +33,17 @@ function getLedgerDocument(database, companyId) {
   return doc(database, COMPANIES_COLLECTION, companyId, "finance", "main");
 }
 
+function billingSourceRef(database, companyId) {
+  return doc(database, COMPANIES_COLLECTION, companyId, "discordBilling", "source");
+}
+
+function saveBillingSource(transaction, database, companyId, shared) {
+  transaction.set(billingSourceRef(database, companyId), {
+    revision: shared.billingRevision,
+    clients: billingSnapshot(shared.clients),
+  });
+}
+
 function normalizeForComparison(value) {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(normalizeForComparison);
@@ -62,7 +73,7 @@ function sharedView(data, validateData) {
 function withLedger(shared, ledger) {
   return {
     ...shared,
-    transactions: ledger?.transactions || [],
+    transactions: ledger ? reconcileApprovedBilling(ledger, shared.clients).transactions : [],
     financePlan: ledger?.financePlan,
     financeActivity: ledger?.activity || [],
     approvedRevision: ledger?.approvedRevision ?? null,
@@ -181,7 +192,12 @@ export async function loadCloudData(uid, loadFallback, afterMigration, validateD
     const companyDocument = getCompanyDocument(database, companyId);
     const companySnapshot = await transaction.get(companyDocument);
     if (companySnapshot.exists() && companySnapshot.data().schemaVersion === 2) {
-      return sharedView(companySnapshot.data(), validateData);
+      const current = sharedView(companySnapshot.data(), validateData);
+      if (membership.canManageUsers === true && companyId === "dvsweb") {
+        const source = await transaction.get(billingSourceRef(database, companyId));
+        if (source.data()?.revision !== current.billingRevision) saveBillingSource(transaction, database, companyId, current);
+      }
+      return current;
     }
     if (membership.canManageUsers !== true) {
       throw new Error("Peça a um administrador da empresa para inicializar ou migrar os dados do Ascend.");
@@ -209,6 +225,7 @@ export async function loadCloudData(uid, loadFallback, afterMigration, validateD
       createdCompanyData = true;
     }
     transaction.set(companyDocument, shared);
+    if (companyId === "dvsweb") saveBillingSource(transaction, database, companyId, shared);
     transaction.set(ledgerDocument, {
       transactions: legacy.transactions,
       financePlan: legacy.financePlan || {},
@@ -343,7 +360,13 @@ export async function updateCloudService(uid, serviceId, changes, updateClients,
     const currentService = { ...serviceSnapshot.data(), id: serviceSnapshot.id };
     const nextData = updateClients(currentData, currentService, changes);
     transaction.update(serviceDocument, changes);
-    if (nextData !== currentData) transaction.set(companyDocument, sharedData(nextData, currentData));
+    if (nextData !== currentData) {
+      const nextShared = sharedData(nextData, currentData);
+      transaction.set(companyDocument, nextShared);
+      if (companyId === "dvsweb" && nextShared.billingRevision !== currentData.billingRevision) {
+        saveBillingSource(transaction, database, companyId, nextShared);
+      }
+    }
   });
 }
 
@@ -365,13 +388,13 @@ export async function updateCloudData(uid, update, validateData, mode = "operati
     if (!membershipSnapshot.exists()) {
       throw new Error("Esta conta não está vinculada a uma empresa. Peça ao administrador para configurar companyMemberships no Firestore.");
     }
-    const companyDocument = getCompanyDocument(database, getCompanyId(membershipSnapshot.data()));
+    const companyId = getCompanyId(membershipSnapshot.data());
+    const companyDocument = getCompanyDocument(database, companyId);
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) throw new Error("Os dados da empresa ainda não foram inicializados no Firestore.");
 
     const shared = sharedView(companySnapshot.data(), validateData);
     if (mode === "finance") {
-      const companyId = getCompanyId(membershipSnapshot.data());
       const ledgerDocument = getLedgerDocument(database, companyId);
       const ledgerSnapshot = await transaction.get(ledgerDocument);
       if (!ledgerSnapshot.exists()) throw new Error("O financeiro ainda não foi inicializado.");
@@ -379,22 +402,37 @@ export async function updateCloudData(uid, update, validateData, mode = "operati
       const current = { ...withLedger(shared, ledger), activity: ledger.activity };
       const next = update(current);
       if (next === current) return { changed: false };
+      let nextRevision = shared.billingRevision;
       if (next.clients !== current.clients) {
         if (membershipSnapshot.data().canManageUsers !== true) {
           throw new Error("Somente administradores podem remover cobranças vinculadas a contratos.");
         }
-        transaction.set(companyDocument, sharedData({ ...shared, clients: next.clients }, shared));
+        const nextShared = sharedData({ ...shared, clients: next.clients }, shared);
+        nextRevision = nextShared.billingRevision;
+        transaction.set(companyDocument, nextShared);
+        if (companyId === "dvsweb" && nextShared.billingRevision !== shared.billingRevision) {
+          saveBillingSource(transaction, database, companyId, nextShared);
+        }
       }
       transaction.update(ledgerDocument, {
         transactions: next.transactions,
         financePlan: next.financePlan || {},
         activity: next.activity,
+        ...(nextRevision > ledger.approvedRevision ? {
+          approvedClients: billingSnapshot(next.clients),
+          approvedRevision: nextRevision,
+          approvedBy: uid, approvedAt: serverTimestamp(),
+        } : {}),
       });
       return { changed: true };
     }
     const next = update(shared);
     if (next === shared) return { changed: false };
-    transaction.set(companyDocument, sharedData(next, shared));
+    const nextShared = sharedData(next, shared);
+    transaction.set(companyDocument, nextShared);
+    if (companyId === "dvsweb" && nextShared.billingRevision !== shared.billingRevision) {
+      saveBillingSource(transaction, database, companyId, nextShared);
+    }
     return { changed: true };
   });
 }

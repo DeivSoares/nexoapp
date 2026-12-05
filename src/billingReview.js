@@ -68,5 +68,11 @@ export function reconcileApprovedBilling(ledger, clients, today = new Date()) {
       transactions = syncClientRevenue(transactions, after, today);
     }
   }
+  const storedIds = new Set(ledger.transactions.map(item => item.id));
+  // Unsaved rows must keep the same ID in the browser, the worker and a later transaction.
+  // IDs of existing rows, including payment history and sent Discord keys, never change.
+  transactions = transactions.map(item => storedIds.has(item.id) ? item : {
+    ...item, id: "auto:" + JSON.stringify([item.clientId, item.contractId, item.revenueKind, item.revenueKind === "monthly" ? item.date : "fixed"]),
+  });
   return { ...ledger, transactions, approvedClients: next };
 }

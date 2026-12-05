@@ -3,8 +3,9 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from "firebase/auth";
 import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, runTransaction, serverTimestamp } from "firebase/firestore";
-import { labelForReminder, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
+import { labelForReminder, manualReminderCandidate, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
 import { makeDiscordMessage, exampleReminder } from "./discord-message.mjs";
+import { reconcileApprovedBilling } from "./src/billingReview.js";
 
 const required = name => {
   const value = process.env[name]?.trim();
@@ -60,6 +61,59 @@ async function closePreview(id, status) {
   });
 }
 
+const actionRef = doc(firestore, "companies", companyId, "discordReminderMessage", "action");
+const actionStatuses = new Set(["sent", "report-unconfirmed", "not-eligible", "filtered", "dm-blocked", "delivery-unconfirmed", "failed", "cleared"]);
+
+function freshAction(pending, status) {
+  const at = pending?.requestedAt?.toMillis?.();
+  return pending?.status === status && previewIdPattern.test(pending.id)
+    && ["manual","clear"].includes(pending.kind) && Number.isFinite(at) && Date.now() - at < 115000;
+}
+
+async function claimAction(includeManual) {
+  return runTransaction(firestore, async transaction => {
+    const pending = (await transaction.get(actionRef)).data();
+    if (!freshAction(pending, "queued") || (pending.kind === "manual" && !includeManual)) return null;
+    transaction.update(actionRef, { status:"sending", updatedAt:serverTimestamp() });
+    return { id:pending.id, kind:pending.kind, requestedAt:pending.requestedAt.toDate().toISOString() };
+  });
+}
+
+async function closeAction(id, status) {
+  return runTransaction(firestore, async transaction => {
+    const pending = (await transaction.get(actionRef)).data();
+    if (!pending || pending.id !== id || pending.status !== "sending") return false;
+    transaction.update(actionRef, { status, updatedAt:serverTimestamp() });
+    return true;
+  });
+}
+
+async function readLiveBilling() {
+  const [ledgerSnap,sourceSnap] = await Promise.all([read("finance", "main"),read("discordBilling","source")]);
+  const ledger = ledgerSnap.data();
+  const source = sourceSnap.data();
+  if (!Array.isArray(ledger?.transactions) || !Array.isArray(ledger?.approvedClients) || !Array.isArray(source?.clients))
+    throw Error("Abra o Ascend como administrador para sincronizar a origem das cobranças.");
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{
+    timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit",
+  }).formatToParts(new Date()).map(part=>[part.type,part.value]));
+  return reconcileApprovedBilling(ledger,source.clients,new Date(+parts.year,+parts.month-1,+parts.day));
+}
+
+async function resolveManual(id) {
+  const pending = (await getDocFromServer(actionRef)).data();
+  if (!freshAction(pending,"sending") || pending.kind !== "manual" || pending.id !== id) return null;
+  const ledger = await readLiveBilling();
+  const candidate = manualReminderCandidate(ledger.transactions,companyId,pending);
+  if (!candidate) return null;
+  const reminder = reminderForContact(candidate,(await read("discordReminderContacts",candidate.contactId)).data());
+  if (!reminder) return null;
+  const template = (await read("discordReminderMessage","template")).data();
+  const clientLabel = labelForReminder(ledger.approvedClients,candidate.contactId);
+  return { ...reminder, ...(clientLabel ? {clientLabel} : {}),
+    ...(template ? {message:makeDiscordMessage(template,reminder)} : {}) };
+}
+
 async function validatedKeyBatch(req) {
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") return null;
   const limit = 18_000;
@@ -86,7 +140,7 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   const path = req.url || "";
-  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "history-cleanup-v7" });
+  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "finance-direct-v9" });
   if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
   if (req.method === "POST") {
     try {
@@ -97,6 +151,18 @@ createServer(async (req, res) => {
         const ledger = await read("finance", "main");
         if (!ledger.exists() || !Array.isArray(ledger.data().transactions)) return reply(503, {});
         return reply(200, { settled: settledReminderKeys(ledger.data().transactions, companyId, keys) });
+      }
+      if (path === "/discord-action/claim" || path === "/discord-action/claim-clear") {
+        return reply(200, {action:await claimAction(path.endsWith("/claim"))});
+      }
+      const resolve = /^\/discord-action\/resolve\/([a-f0-9-]{36})$/.exec(path);
+      if (resolve && previewIdPattern.test(resolve[1])) {
+        const reminder = await resolveManual(resolve[1]);
+        return reminder ? reply(200,{reminder}) : reply(404,{});
+      }
+      const action = /^\/discord-action\/([a-f0-9-]{36})\/([a-z-]+)$/.exec(path);
+      if (action && previewIdPattern.test(action[1]) && actionStatuses.has(action[2])) {
+        return reply(await closeAction(action[1],action[2]) ? 200 : 404,{});
       }
       if (path === "/discord-preview/claim") return reply(200, { preview: await claimPreview() });
       const match = /^\/discord-preview\/([a-f0-9-]{36})\/(sent|dm-blocked|image-failed|failed)$/.exec(path);
@@ -109,9 +175,8 @@ createServer(async (req, res) => {
   }
   if (req.method !== "GET" || !/^\/discord-reminders(?:\/[a-f0-9]{64})?$/.test(path)) return reply(404, {});
   try {
-    const ledger = await read("finance", "main");
-    if (!ledger.exists()) return reply(503, {});
-    const all = reminderCandidates(ledger.data().transactions ?? [], companyId);
+    const ledger = await readLiveBilling();
+    const all = reminderCandidates(ledger.transactions, companyId);
     const key = path.split("/")[2];
     const candidates = key ? all.filter(item => item.key === key) : all;
     const byContact = new Map();
@@ -125,7 +190,7 @@ createServer(async (req, res) => {
     if (!reminders.length) return reply(404, {});
     const template = (await read("discordReminderMessage", "template")).data();
     const reminder = reminders[0];
-    const clientLabel = labelForReminder(ledger.data().approvedClients, candidates[0].contactId);
+    const clientLabel = labelForReminder(ledger.approvedClients, candidates[0].contactId);
     return reply(200, { ...reminder, ...(clientLabel ? { clientLabel } : {}),
       ...(template ? { message: makeDiscordMessage(template, reminder) } : {}) });
   } catch (error) {

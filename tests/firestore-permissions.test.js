@@ -172,3 +172,35 @@ test("editor exige administrador e a ponte só pode reivindicar e finalizar a pr
   await assertFails(getDoc(ref("other","preview")));
 });
 
+
+test("live billing snapshots stay current and do not expose the full client document to the worker", async ()=>{
+  const base="companies/dvsweb/";
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore(), batch=writeBatch(db);
+    for(const [uid,role] of [["dvs-admin","Administrador"],["dvs-ops","Operações"],["dvs-fin","Financeiro"]]){
+      batch.set(doc(db,"companyMemberships",uid),{companyId:"dvsweb",active:true,canManageUsers:role==="Administrador"});
+      batch.set(doc(db,base+"team/"+uid),{role});
+    }
+    batch.set(doc(db,"discordReminderWorkers","dvs-worker"),{companyId:"dvsweb",active:true});
+    batch.set(doc(db,base+"data/main"),shared);
+    await batch.commit();
+  });
+  const admin=env.authenticatedContext("dvs-admin").firestore();
+  const ops=env.authenticatedContext("dvs-ops").firestore();
+  const finance=env.authenticatedContext("dvs-fin").firestore();
+  const worker=env.authenticatedContext("dvs-worker").firestore();
+  const projection=base+"discordBilling/source";
+  await assertSucceeds(setDoc(doc(admin,projection),{revision:0,clients:[]}));
+  await assertSucceeds(getDoc(doc(worker,projection)));
+  await assertFails(getDoc(doc(worker,base+"data/main")));
+  await assertFails(setDoc(doc(finance,projection),{revision:0,clients:[]}));
+  await assertFails(setDoc(doc(worker,projection),{revision:0,clients:[]}));
+  await assertFails(setDoc(doc(ops,projection),{revision:0,clients:[]}));
+  const batch=writeBatch(ops);
+  batch.update(doc(ops,base+"data/main"),{clients:[{id:"one"}],billingRevision:1});
+  batch.set(doc(ops,projection),{clients:[{id:"one"}],revision:1});
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(getDoc(doc(worker,projection)));
+  await assertSucceeds(updateDoc(doc(ops,base+"data/main"),{clients:[],billingRevision:2}));
+  await assertFails(getDoc(doc(worker,projection)));
+});

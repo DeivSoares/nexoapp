@@ -176,6 +176,52 @@ service cloud.firestore {
         && request.auth.token.get('email', '').lower() == 'deivsoares@nexoapp-b090f.firebaseapp.com';
     }
 
+    match /companies/{companyId}/discordBilling/source {
+      allow get: if (belongsToCompany(companyId) && managesCompanyUsers(companyId))
+        || (discordWorkerFor(companyId)
+          && resource.data.revision == get(companyDataPath(companyId)).data.billingRevision);
+      allow create, update: if companyId == 'dvsweb'
+        && (managesCompanyUsers(companyId) || (belongsToCompany(companyId)
+          && companyRole(companyId) == 'Operações'
+          && getAfter(companyDataPath(companyId)).data.billingRevision
+            > get(companyDataPath(companyId)).data.billingRevision))
+        && request.resource.data.keys().hasAll(['revision', 'clients'])
+        && request.resource.data.keys().hasOnly(['revision', 'clients'])
+        && request.resource.data.revision == getAfter(companyDataPath(companyId)).data.billingRevision
+        && request.resource.data.clients is list;
+    }
+
+    function validDiscordAction(data) {
+      return data.keys().hasAll(['id', 'kind', 'entryId', 'dueDate', 'status', 'requestedAt', 'requestedBy'])
+        && data.keys().hasOnly(['id', 'kind', 'entryId', 'dueDate', 'status', 'requestedAt', 'requestedBy'])
+        && data.id is string && data.id.matches('^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')
+        && data.status == 'queued' && data.requestedAt == request.time && data.requestedBy == request.auth.uid
+        && ((data.kind == 'clear' && data.entryId == '' && data.dueDate == '')
+          || (data.kind == 'manual' && data.entryId is string && data.entryId.size() > 0 && data.entryId.size() <= 600
+            && data.dueDate is string && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    match /companies/{companyId}/discordReminderMessage/action {
+      allow get: if canManageDiscordDesigner(companyId) || discordWorkerFor(companyId);
+      allow create: if canManageDiscordDesigner(companyId) && validDiscordAction(request.resource.data);
+      allow update: if (canManageDiscordDesigner(companyId) && validDiscordAction(request.resource.data)
+        && request.resource.data.id != resource.data.id
+        && (!(resource.data.status in ['queued', 'sending'])
+          || resource.data.requestedAt + duration.value(2, 'm') <= request.time)
+        && (request.resource.data.kind != 'manual' || resource.data.kind != 'manual'
+          || request.resource.data.entryId != resource.data.entryId
+          || resource.data.requestedAt + duration.value(1, 'm') <= request.time))
+        || (discordWorkerFor(companyId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.status == 'queued' && request.resource.data.status == 'sending'
+              && request.time < resource.data.requestedAt + duration.value(2, 'm'))
+            || (resource.data.status == 'sending'
+              && ((resource.data.kind == 'clear' && request.resource.data.status in ['cleared', 'failed'])
+                || (resource.data.kind == 'manual' && request.resource.data.status in
+                  ['sent', 'report-unconfirmed', 'not-eligible', 'filtered', 'dm-blocked', 'delivery-unconfirmed', 'failed'])))));
+    }
+
     match /companies/{companyId}/discordReminderMessage/template {
       allow get: if canManageDiscordDesigner(companyId) || discordWorkerFor(companyId);
       allow create, update: if canManageDiscordDesigner(companyId) && validDiscordTemplate(request.resource.data);
