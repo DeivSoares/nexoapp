@@ -1,4 +1,4 @@
-import { formatCurrency } from "./data.js";
+import { formatCurrency, isReceivedRevenue } from "./data.js";
 
 function dayKey(date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
@@ -14,16 +14,37 @@ function normalizeStatus(status) {
   return String(status ?? "").trim().toLocaleLowerCase("pt-BR");
 }
 
+export function canMarkCollectionReceived(entry) {
+  const status = normalizeStatus(entry.status);
+  const amount = Number(entry.amount);
+  return entry.type === "income" && Number.isFinite(amount) && amount > 0
+    && validDate(entry.date)
+    && (status === "pendente" || status === "expirado" || /^prazo \d+ dias$/.test(status)
+      || (status === "ativo" && entry.revenueKind === "monthly"));
+}
+
+export function markCollectionReceived(data, expected, receivedBy, now = new Date()) {
+  if (!expected?.id || typeof receivedBy !== "string" || !receivedBy) throw new Error("Cobrança ou responsável inválido.");
+  const matches = data.transactions.filter(entry => entry.id === expected.id);
+  if (matches.length !== 1) throw new Error("A cobrança mudou ou não existe mais. Confira a fila antes de tentar novamente.");
+  const [entry] = matches;
+  if (isReceivedRevenue(entry)) return data;
+  const receivedDate = dayKey(now);
+  if (!canMarkCollectionReceived(entry) || entry.date !== expected.date
+    || Number(entry.amount) !== Number(expected.amount) || entry.clientId !== expected.clientId
+    || entry.contractId !== expected.contractId || entry.revenueKind !== expected.revenueKind) {
+    throw new Error("A cobrança mudou. Confira os dados atualizados antes de confirmar.");
+  }
+  const received = { ...entry, status: "Recebido", receivedDate, receivedAt: now.toISOString(), receivedBy };
+  return { ...data, transactions: data.transactions.map(item => item === entry ? received : item) };
+}
+
 export function collectionQueue(transactions, clients, today = new Date()) {
   const dateKey = dayKey(today);
   const byId = new Map(clients.map((client) => [client.id, client]));
   return transactions.flatMap((entry) => {
-    const status = normalizeStatus(entry.status);
+    if (!canMarkCollectionReceived(entry) || entry.date > dateKey) return [];
     const amount = Number(entry.amount);
-    if (entry.type !== "income" || !Number.isFinite(amount) || amount <= 0
-      || !validDate(entry.date) || entry.date > dateKey) return [];
-    if (!(status === "pendente" || status === "expirado" || /^prazo \d+ dias$/.test(status)
-      || (status === "ativo" && entry.revenueKind === "monthly"))) return [];
     const client = byId.get(entry.clientId);
     return [{ ...entry, amount, due: entry.date === dateKey ? "today" : "overdue",
       clientName: client?.name || client?.company || "",

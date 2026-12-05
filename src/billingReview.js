@@ -1,4 +1,4 @@
-import { getClientContracts, removeClientRevenue, syncClientRevenue } from "./data.js";
+import { isReceivedRevenue, getClientContracts, removeClientRevenue, syncClientRevenue } from "./data.js";
 
 export function billingSnapshot(clients) {
   if (!Array.isArray(clients)) throw new Error("A lista de clientes está inválida.");
@@ -60,7 +60,7 @@ export function reconcileApprovedBilling(ledger, clients, today = new Date()) {
       const ids = new Set(after.contracts.map((contract) => contract.id));
       transactions = transactions.flatMap((entry) => {
         if (entry.clientId !== after.id || !entry.contractId || ids.has(entry.contractId)) return [entry];
-        if (entry.revenueKind === "monthly") return [];
+        if (entry.revenueKind === "monthly") return isReceivedRevenue(entry) ? [entry] : [];
         if (entry.revenueKind !== "fixed") return [entry];
         const { clientId, contractId, revenueKind, ...history } = entry;
         return [history];

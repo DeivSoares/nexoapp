@@ -499,3 +499,5 @@ td { border-color: #ffffff8f; }
 .collection-copy small,.collection-row time,small.collection-contact { color: var(--muted); }
 .collection-row time,.collection-row > strong,.collection-contact { white-space: nowrap; }
 a.collection-contact { display: inline-flex; align-items: center; text-decoration: none; }
+.collection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.receipt-date { display: block; margin-top: 3px; color: var(--muted); white-space: nowrap; }

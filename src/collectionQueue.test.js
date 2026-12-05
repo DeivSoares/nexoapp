@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectionQueue, collectionWhatsAppUrl } from "./collectionQueue.js";
+import { collectionQueue, collectionWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
+import { getConfirmedIncome, syncClientRenewalStatuses } from "./data.js";
+import { reconcileApprovedBilling } from "./billingReview.js";
+import { reminderCandidates } from "../discord-reminder-model.mjs";
 
 const entry = { id: "a", type: "income", status: "Pendente", amount: 100, date: "2026-12-05", clientId: "c", description: "Serviço & manutenção" };
 const clients = [{ id: "c", name: "Cliente fictício", whatsapp: "(11) 99999-0000" }];
@@ -29,4 +32,66 @@ test("gera link direto com texto codificado e não cria link com número inváli
   assert.equal(collectionWhatsAppUrl({ ...item, whatsapp: "12345" }), null);
   assert.equal(collectionWhatsAppUrl({ ...item, whatsapp: "https://example.com" }), null);
   assert.equal(new URL(collectionWhatsAppUrl({ ...item, whatsapp: "+1 (202) 555-0100" })).pathname, "/12025550100");
+});
+
+const testNow = new Date("2026-12-05T15:00:00Z");
+const contract = {id:"contract-c", plan:"Site", monthly:100, entryAmount:0, renewal:"2026-12-05", status:"ATIVO"};
+const linkedClient = {id:"c", name:"Cliente de teste", contracts:[contract]};
+const monthly = {...entry, contractId:contract.id, revenueKind:"monthly"};
+
+test("baixa a própria cobrança, exclui lembretes e não altera o contrato nem duplica receita", () => {
+  const state = {clients:[linkedClient], transactions:[monthly,{...entry,id:"outra",status:"Cancelado"}]};
+  assert.equal(reminderCandidates(state.transactions,"empresa",testNow).length,1);
+  const result = markCollectionReceived(state,monthly,"financeiro",testNow);
+  const received = result.transactions[0];
+  assert.deepEqual(received,{...monthly,status:"Recebido",receivedDate:"2026-12-05",receivedAt:testNow.toISOString(),receivedBy:"financeiro"});
+  assert.equal(result.clients,state.clients);
+  assert.equal(result.transactions.length,state.transactions.length);
+  assert.equal(result.transactions[1],state.transactions[1]);
+  assert.deepEqual(collectionQueue(result.transactions,result.clients,testNow),[]);
+  assert.deepEqual(reminderCandidates(result.transactions,"empresa",testNow),[]);
+  assert.equal(markCollectionReceived(result,monthly,"outro",testNow),result);
+  assert.equal(getConfirmedIncome(result.transactions,"2026-12"),100);
+});
+
+test("valida a mesma cobrança e permite baixa antecipada pelo Financeiro", () => {
+  const early = {...monthly,date:"2026-12-08"};
+  assert.equal(reminderCandidates([early],"empresa",testNow)[0].timing,"threeDays");
+  const state = {transactions:[early]};
+  for (const stale of [{...early,date:"2026-12-09"},{...early,amount:101},{...early,contractId:"outro"}]) {
+    assert.throws(()=>markCollectionReceived(state,stale,"financeiro",testNow),/mudou/);
+  }
+  assert.throws(()=>markCollectionReceived({transactions:[{...early,status:"Cancelado"}]},early,"financeiro",testNow),/mudou/);
+  assert.throws(()=>markCollectionReceived({transactions:[{...early,type:"expense"}]},early,"financeiro",testNow),/mudou/);
+  assert.throws(()=>markCollectionReceived({transactions:[early,early]},early,"financeiro",testNow),/mudou/);
+  const paid = markCollectionReceived(state,early,"financeiro",testNow);
+  assert.deepEqual(reminderCandidates(paid.transactions,"empresa",testNow),[]);
+});
+
+test("sincronização, revisão, renovação e remoção não reabrem nem apagam a mensalidade recebida", () => {
+  const first = reconcileApprovedBilling({approvedClients:[],transactions:[]},[linkedClient],testNow);
+  const issued = first.transactions[0];
+  const paid = markCollectionReceived(first,issued,"financeiro",testNow);
+  const [receipt] = paid.transactions;
+  const sync = syncClientRenewalStatuses({...paid,clients:[linkedClient]},testNow);
+  assert.deepEqual(sync.transactions,[receipt]);
+  const sameMonth = {...linkedClient,contracts:[{...contract,monthly:150,renewal:"2026-12-10"}]};
+  const revised = reconcileApprovedBilling(paid,[sameMonth],testNow);
+  assert.deepEqual(revised.transactions,[receipt]);
+  const nextMonth = {...linkedClient,contracts:[{...contract,monthly:150,renewal:"2027-01-05"}]};
+  const renewed = reconcileApprovedBilling(revised,[nextMonth],testNow);
+  assert.equal(renewed.transactions.length,2);
+  assert.equal(renewed.transactions[0],receipt);
+  assert.equal(renewed.transactions[1].date,"2027-01-05");
+  assert.notEqual(renewed.transactions[1].id,receipt.id);
+  assert.deepEqual(reconcileApprovedBilling(renewed,[{...linkedClient,contracts:[{...contract,id:"novo",monthly:0}]}],testNow).transactions,[receipt]);
+  assert.deepEqual(reconcileApprovedBilling(renewed,[],testNow).transactions,[receipt]);
+});
+
+test("recebimento depois do mês de vencimento entra no caixa do mês da baixa", () => {
+  const old = {...monthly,date:"2026-11-30"};
+  const { transactions } = markCollectionReceived({transactions:[old]},old,"financeiro",testNow);
+  assert.equal(transactions[0].date,old.date);
+  assert.equal(getConfirmedIncome(transactions,"2026-11"),0);
+  assert.equal(getConfirmedIncome(transactions,"2026-12"),100);
 });

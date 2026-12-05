@@ -2,7 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import { formatCurrency, formatShortDate } from "./data.js";
 import { collectionQueue, collectionWhatsAppUrl } from "./collectionQueue.js";
 
-export function CollectionQueue({ transactions, clients, canContact }) {
+export function CollectionQueue({ transactions, clients, canContact, onReceive }) {
+  const [pendingId, setPendingId] = useState(null);
+
+  async function receive(item) {
+    if (!onReceive || pendingId !== null) return;
+    setPendingId(item.id);
+    try {
+      await onReceive(item);
+    } finally {
+      setPendingId(null);
+    }
+  }
   const [today, setToday] = useState(() => new Date());
   useEffect(() => {
     const refresh = () => setToday(new Date());
@@ -28,10 +39,16 @@ export function CollectionQueue({ transactions, clients, canContact }) {
               <small>{item.clientName || "Sem cliente vinculado"}</small></div>
             <time dateTime={item.date}>{formatShortDate(item.date)}</time>
             <strong>{formatCurrency(item.amount)}</strong>
-            {canContact && (href
-              ? <a className="button button-secondary collection-contact" href={href} target="_blank" rel="noopener noreferrer"
-                aria-label={"Abrir WhatsApp para " + (item.clientName || item.description)}>Abrir WhatsApp</a>
-              : <small className="collection-contact">Sem WhatsApp válido</small>)}
+            <div className="collection-actions">
+              {canContact && (href
+                ? <a className="button button-secondary collection-contact" href={href} target="_blank" rel="noopener noreferrer"
+                  aria-label={"Abrir WhatsApp para " + (item.clientName || item.description)}>Abrir WhatsApp</a>
+                : <small className="collection-contact">Sem WhatsApp válido</small>)}
+              {onReceive && <button className="button button-primary" type="button" disabled={pendingId !== null}
+                onClick={() => receive(item)} aria-label={"Marcar como recebido: " + (item.description || "Cobrança")}>
+                {pendingId === item.id ? "Salvando..." : "Marcar como recebido"}
+              </button>}
+            </div>
           </li>;
         })}</ul>
       </div>;

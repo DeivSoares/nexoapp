@@ -295,6 +295,10 @@ export function getClientRenewalStatus(client, today = new Date()) {
   return CLIENT_ACTIVE;
 }
 
+export function isReceivedRevenue(entry) {
+  return entry.type === "income" && ["recebido", "pago"].includes(String(entry.status ?? "").trim().toLocaleLowerCase("pt-BR"));
+}
+
 export function syncClientRevenue(transactions, client, today = new Date()) {
   const contracts = getClientContracts(client);
   const foundKinds = new Set();
@@ -313,6 +317,10 @@ export function syncClientRevenue(transactions, client, today = new Date()) {
         ? "monthly"
         : null;
     if (!kind) return [entry];
+    if (kind === "monthly" && isReceivedRevenue(entry)) {
+      if (entry.date?.slice(0, 7) === contract.renewal?.slice(0, 7)) foundKinds.add(contract.id + ":" + kind);
+      return [entry];
+    }
     foundKinds.add(`${contract.id}:${kind}`);
     const revenue = getContractRevenue(client, contract, kind, contracts.length > 1, today);
     if (revenue.amount <= 0) {
@@ -439,13 +447,13 @@ export function deleteTransaction(data, transactionId) {
 export function removeClientRevenue(transactions, client) {
   return transactions.flatMap((entry) => {
     if (entry.clientId !== client.id) return [entry];
-    if (entry.revenueKind === "monthly") return [];
+    if (entry.revenueKind === "monthly") return isReceivedRevenue(entry) ? [entry] : [];
     if (entry.revenueKind === "fixed") {
       const { clientId, revenueKind, ...standaloneEntry } = entry;
       return [standaloneEntry];
     }
     return [entry];
-  }).filter((entry) => entry.clientId || !isClientMonthlyRevenue(entry, client));
+  }).filter((entry) => entry.clientId || isReceivedRevenue(entry) || !isClientMonthlyRevenue(entry, client));
 }
 
 function localDateString(date = new Date()) {
@@ -564,16 +572,14 @@ export function getMonthlyIncome(transactions, month = getMonthKey()) {
     .filter((entry) => (
       entry.type === "income"
       && ((entry.revenueKind === "monthly" && entry.status === CLIENT_ACTIVE)
-        || ((entry.status === "Recebido" || entry.status === "Pago") && entry.date?.startsWith(month)))
+        || (isReceivedRevenue(entry) && (entry.receivedDate || entry.date)?.startsWith(month)))
     ))
     .reduce((total, entry) => total + Number(entry.amount), 0);
 }
 
 export function getConfirmedIncome(transactions, month) {
   return transactions
-    .filter((entry) => entry.type === "income"
-      && (entry.status === "Recebido" || entry.status === "Pago")
-      && entry.date?.startsWith(month))
+    .filter((entry) => isReceivedRevenue(entry) && (entry.receivedDate || entry.date)?.startsWith(month))
     .reduce((total, entry) => total + Number(entry.amount), 0);
 }
 

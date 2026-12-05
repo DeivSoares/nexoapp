@@ -47,6 +47,7 @@ import { getCompanyBusinessAccess } from "./membership.js";
 import { billingSnapshot, getBillingChanges } from "./billingReview.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { CollectionQueue } from "./CollectionQueue.jsx";
+import { canMarkCollectionReceived, markCollectionReceived } from "./collectionQueue.js";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const DiscordReminderSettings = lazy(() => import("./DiscordReminderSettings.jsx").then(module => ({ default: module.DiscordReminderSettings })));
@@ -618,7 +619,7 @@ function BillingReview({ data, pending, onApprove }) {
   </section>;
 }
 
-function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, approvingBilling, onApproveBilling }) {
+function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, approvingBilling, onApproveBilling, onReceive }) {
   const [financeView, setFinanceView] = useState("entries");
   const isReviewView = canEdit && financeView === "reviews";
   const isCollectionsView = financeView === "collections";
@@ -660,7 +661,7 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
         </div>}
       />
       <div id="finance-view">
-        {isCollectionsView ? <CollectionQueue transactions={data.transactions} clients={data.clients} canContact={canEdit} />
+        {isCollectionsView ? <CollectionQueue transactions={data.transactions} clients={data.clients} canContact={canEdit} onReceive={canEdit ? onReceive : undefined} />
           : isReviewView ? <BillingReview data={data} pending={approvingBilling} onApprove={onApproveBilling} /> : <>
       <section className="finance-summary">
         <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong></article>
@@ -676,7 +677,10 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
               <td><strong className="table-strong">{entry.description}</strong></td><td>{entry.category}</td><td>{formatShortDate(entry.date)}</td>
               <td><span className={entry.type === "income" ? "positive" : ""}>{entry.type === "income" ? "Receita" : "Despesa"}</span></td>
               <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
-              <td><Status value={entry.status} /></td><td>{canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={`Excluir lançamento ${entry.description}`} title="Excluir lançamento">×</button>}</td>
+              <td><Status value={entry.status} />{entry.receivedDate && <small className="receipt-date">Em {formatShortDate(entry.receivedDate)}</small>}</td><td><div className="row-actions">
+                {canEdit && canMarkCollectionReceived(entry) && <button className="button button-secondary" type="button" onClick={() => onReceive(entry)} aria-label={"Marcar como recebido: " + entry.description}>Marcar como recebido</button>}
+                {canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={"Excluir lançamento " + entry.description} title="Excluir lançamento">×</button>}
+              </div></td>
             </tr>)}
             {!transactions.length && <tr><td colSpan="7" className="empty-state">{data.transactions.length ? "Nenhum lançamento encontrado." : "Adicione seu primeiro lançamento."}</td></tr>}
           </DataTable>
@@ -1570,6 +1574,26 @@ export default function App() {
   const profile = useMemo(() => getUserProfile(user, data, membership), [user, data, membership]);
   const viewingClient = data?.clients.find((client) => client.id === viewingClientId);
 
+  async function handleReceiveCollection(entry) {
+    if (!businessAccess.editFinance) return;
+    const client = entry.clientName ? " (" + entry.clientName + ")" : "";
+    const summary = (entry.description || "Cobrança") + client + " · " + formatCurrency(entry.amount);
+    if (!window.confirm("Confirmar o recebimento? " + summary + ", com vencimento em "
+      + formatShortDate(entry.date) + ". A baixa não altera o vencimento do contrato.")) return;
+    const receivedAt = new Date();
+    const operation = writeQueueRef.current.then(async () => {
+      const { changed } = await updateData(user.uid, (current) => {
+        const next = markCollectionReceived(current, entry, user.uid, receivedAt);
+        return next === current ? current : addActivity(next, "Recebimento confirmado: " + summary);
+      }, "finance");
+      setToast(changed ? "Pagamento registrado. Cobrança retirada da fila de lembretes." : "Esta cobrança já foi recebida.");
+    });
+    writeQueueRef.current = operation.catch((error) => {
+      setToast(error.message || "Não foi possível registrar o pagamento.");
+    });
+    await writeQueueRef.current;
+  }
+
   async function handleApproveBilling(revision) {
     if (!businessAccess.editFinance || approvingBilling) return;
     setApprovingBilling(true);
@@ -1637,7 +1661,7 @@ export default function App() {
         <main className={`page-content${pageTransition ? ` ${pageTransition}` : ""}`} id="page-content" tabIndex="-1">
           {visiblePage === "overview" && canViewFinance && <Overview data={{ ...data, activity: [...data.financeActivity || [], ...data.activity].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }} canEdit={businessAccess.editOperations} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
           {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} />}
-          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} approvingBilling={approvingBilling} onApproveBilling={handleApproveBilling} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
+          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} approvingBilling={approvingBilling} onApproveBilling={handleApproveBilling} onReceive={handleReceiveCollection} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
             const allocation = getFinanceAllocation(current.transactions, financePlan);
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
           }, "Separação para guardar e investir salva.", "finance")} />}

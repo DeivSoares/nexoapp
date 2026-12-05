@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { readFileSync } from "node:fs";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
+
+import { markCollectionReceived } from "../src/collectionQueue.js";
+import { reminderCandidates } from "../discord-reminder-model.mjs";
 
 const projectId = "demo-nexo-permissions";
 const shared = { schemaVersion: 2, billingRevision: 0, clients: [], services: [], team: [], activity: [] };
@@ -96,4 +99,36 @@ test("discord bridge is read-only, bound to one company and requires authorized 
   await assertFails(updateDoc(doc(bridge, "companies/alpha/finance/main"), { transactions: [] }));
   await assertSucceeds(deleteDoc(pref(finance)));
   assert.equal((await assertSucceeds(getDoc(pref(bridge)))).exists(), false);
+});
+
+test("financeiro baixa cobrança existente e a ponte não a inclui mais nos lembretes", async () => {
+  const dbPath = "companies/alpha/finance/main";
+  const now = new Date("2026-12-05T15:00:00Z");
+  const charge = { id: "charge-test", clientId: "client-1", contractId: "contract-1", type: "income",
+    revenueKind: "monthly", status: "Pendente", date: "2026-12-05", amount: 149 };
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, "discordReminderWorkers/settlement-bridge"), { companyId: "alpha", active: true });
+    await updateDoc(doc(db, dbPath), { transactions: [charge] });
+  });
+  const ref = (uid) => doc(env.authenticatedContext(uid).firestore(), dbPath);
+  const finance = env.authenticatedContext("fin").firestore();
+  const readOnly = (await assertSucceeds(getDoc(ref("read")))).data();
+  assert.equal(reminderCandidates(readOnly.transactions, "alpha", now).length, 1);
+  const preview = markCollectionReceived(readOnly, charge, "fin", now);
+  await assertFails(updateDoc(ref("read"), { transactions: preview.transactions }));
+  await assertFails(updateDoc(ref("ops"), { transactions: preview.transactions }));
+  await assertFails(updateDoc(ref("other"), { transactions: preview.transactions }));
+  const ledgerRef = doc(finance, dbPath);
+  await assertSucceeds(runTransaction(finance, async (transaction) => {
+    const current = (await transaction.get(ledgerRef)).data();
+    const next = markCollectionReceived(current, charge, "fin", now);
+    transaction.update(ledgerRef, { transactions: next.transactions, financePlan: next.financePlan, activity: next.activity });
+  }));
+  const ledgerAfter = (await assertSucceeds(getDoc(ref("settlement-bridge")))).data();
+  assert.equal(ledgerAfter.approvedRevision, readOnly.approvedRevision);
+  assert.equal(ledgerAfter.transactions.length, 1);
+  assert.equal(ledgerAfter.transactions[0].status, "Recebido");
+  assert.equal(ledgerAfter.transactions[0].receivedBy, "fin");
+  assert.deepEqual(reminderCandidates(ledgerAfter.transactions, "alpha", now), []);
 });
