@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { reminderCandidates } from "../discord-reminder-model.mjs";
 
 test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado", async () => {
   const projectId = "demo-nexo-preview";
@@ -31,10 +32,14 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
   let cp;
   try {
     const path = "companies/alpha/discordReminderMessage/preview";
+    const ledgerPath = "companies/alpha/finance/main";
+    const openInvoice={id:"i-1",clientId:"c-1",type:"income",revenueKind:"monthly",date:"2026-12-06",amount:100,status:"Pendente"};
+    const key=reminderCandidates([openInvoice],"alpha",new Date("2026-12-06T13:00:00Z"))[0].key;
     await env.withSecurityRulesDisabled(async ctx => {
       const db = ctx.firestore();
       await setDoc(doc(db,"discordReminderWorkers",user.uid),{active:true,companyId:"alpha"});
       await setDoc(doc(db,"companyMemberships","demo-admin"),{active:true,companyId:"alpha",canManageUsers:true});
+      await setDoc(doc(db,ledgerPath),{transactions:[openInvoice]});
     });
     const editor = doc(env.authenticatedContext("demo-admin",{email:"deivsoares@nexoapp-b090f.firebaseapp.com"}).firestore(),path);
     const id = "12345678-abcd-4321-aaaa-123456789abc";
@@ -73,6 +78,17 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.equal((await (await post("claim")).json()).preview.id,nextId);
     assert.equal((await post(nextId+"/image-failed")).status,200);
     assert.equal((await getDoc(editor)).data().status,"image-failed");
+    const checkSettled=(keys,authorized=true)=>fetch("http://127.0.0.1:"+port+"/discord-reminders/settled",{
+      method:"POST", headers:{"Content-Type":"application/json",...(authorized?{Authorization:"Bearer "+token}:{})},
+      body:JSON.stringify({keys}),signal:AbortSignal.timeout(5000),
+    });
+    assert.equal((await checkSettled([key],false)).status,401);
+    assert.equal((await checkSettled(["bad"])).status,400);
+    assert.deepEqual(await (await checkSettled([key])).json(),{settled:[]});
+    await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),ledgerPath),{transactions:[{...openInvoice,status:"Recebido"}]}));
+    assert.deepEqual(await (await checkSettled([key,"f".repeat(64)])).json(),{settled:[key]});
+    await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),ledgerPath),{transactions:[]}));
+    assert.deepEqual(await (await checkSettled([key])).json(),{settled:[]});
   } finally {
     if(cp && cp.exitCode===null){cp.kill();await once(cp,"exit");}
     await env.cleanup();await deleteApp(app);

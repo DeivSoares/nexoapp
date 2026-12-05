@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from "firebase/auth";
 import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, runTransaction, serverTimestamp } from "firebase/firestore";
-import { reminderCandidates, reminderForContact } from "./discord-reminder-model.mjs";
+import { labelForReminder, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
 import { makeDiscordMessage, exampleReminder } from "./discord-message.mjs";
 
 const required = name => {
@@ -60,16 +60,44 @@ async function closePreview(id, status) {
   });
 }
 
+async function validatedKeyBatch(req) {
+  if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") return null;
+  const limit = 18_000;
+  if (Number(req.headers["content-length"]) > limit) { req.resume(); return null; }
+  req.setTimeout(5000, () => req.destroy());
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) { req.resume(); return null; }
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const keys = body?.keys;
+    if (!Array.isArray(keys) || keys.length > 250 || keys.some(k => typeof k !== "string" || !/^[a-f0-9]{64}$/.test(k))) return null;
+    return keys;
+  } catch { return null; }
+}
+
 createServer(async (req, res) => {
   const reply = (status, data) => {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(data));
   };
   const path = req.url || "";
-  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "preview-v5" });
+  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "history-cleanup-v7" });
   if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
   if (req.method === "POST") {
     try {
+      if (path === "/discord-reminders/settled") {
+        const keys = await validatedKeyBatch(req);
+        if (!keys) return reply(400, {});
+        if (!keys.length) return reply(200, { settled: [] });
+        const ledger = await read("finance", "main");
+        if (!ledger.exists() || !Array.isArray(ledger.data().transactions)) return reply(503, {});
+        return reply(200, { settled: settledReminderKeys(ledger.data().transactions, companyId, keys) });
+      }
       if (path === "/discord-preview/claim") return reply(200, { preview: await claimPreview() });
       const match = /^\/discord-preview\/([a-f0-9-]{36})\/(sent|dm-blocked|image-failed|failed)$/.exec(path);
       if (match && previewIdPattern.test(match[1])) return reply(await closePreview(match[1], match[2]) ? 200 : 404, {});
@@ -97,7 +125,9 @@ createServer(async (req, res) => {
     if (!reminders.length) return reply(404, {});
     const template = (await read("discordReminderMessage", "template")).data();
     const reminder = reminders[0];
-    return reply(200, template ? { ...reminder, message: makeDiscordMessage(template, reminder) } : reminder);
+    const clientLabel = labelForReminder(ledger.data().approvedClients, candidates[0].contactId);
+    return reply(200, { ...reminder, ...(clientLabel ? { clientLabel } : {}),
+      ...(template ? { message: makeDiscordMessage(template, reminder) } : {}) });
   } catch (error) {
     console.error("Não foi possível consultar lembretes:", error?.code ?? "erro");
     return reply(503, {});

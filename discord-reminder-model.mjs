@@ -11,21 +11,50 @@ export function reminderWindow(now = new Date()) {
   return new Map([[today, "today"], [later.toISOString().slice(0, 10), "threeDays"]]);
 }
 
+function reminderKey(entry, company, timing) {
+  return createHash("sha256").update(JSON.stringify([company, entry.clientId, entry.id, entry.date, timing])).digest("hex");
+}
+
+const isMonthlyInvoice = entry => entry?.type === "income" && entry.revenueKind === "monthly"
+  && typeof entry.id === "string" && entry.id
+  && typeof entry.clientId === "string" && /^[\w-]{1,100}$/.test(entry.clientId)
+  && typeof entry.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.date);
+
+export function settledReminderKeys(entries, company, requested) {
+  const want = new Set(requested);
+  const paid = new Set(), unresolved = new Set();
+  for (const entry of entries) {
+    if (!isMonthlyInvoice(entry)) continue;
+    const isPaid = ["recebido", "pago"].includes(String(entry.status ?? "").trim().toLowerCase());
+    for (const timing of ["today", "threeDays"]) {
+      const key = reminderKey(entry,company,timing);
+      if (want.has(key)) (isPaid ? paid : unresolved).add(key);
+    }
+  }
+  return [...paid].filter(key => !unresolved.has(key));
+}
+
 export function reminderCandidates(entries, company, now = new Date()) {
   const window = reminderWindow(now);
   const seen = new Set();
   return entries.flatMap(entry => {
     const timing = window.get(entry.date);
     const status = String(entry.status ?? "").trim().toLowerCase();
-    if (!timing || typeof entry.id !== "string" || !entry.id || typeof entry.clientId !== "string"
-      || !/^[\w-]{1,100}$/.test(entry.clientId) || entry.type !== "income" || entry.revenueKind !== "monthly"
+    if (!timing || !isMonthlyInvoice(entry)
       || !Number.isFinite(Number(entry.amount)) || Number(entry.amount) <= 0
       || !["ativo","pendente"].includes(status) && !/^prazo \d+ dias$/.test(status)) return [];
-    const key = createHash("sha256").update(JSON.stringify([company, entry.clientId, entry.id, entry.date, timing])).digest("hex");
+    const key = reminderKey(entry, company, timing);
     if (seen.has(key)) return [];
     seen.add(key);
     return [{ key, contactId: entry.clientId, dueDate: entry.date, timing }];
   });
+}
+
+export function labelForReminder(approvedClients, contactId) {
+  if (!Array.isArray(approvedClients)) return "";
+  const client = approvedClients.find(entry => entry?.id === contactId);
+  return [client?.name, client?.company].find(value => typeof value === "string" && value.trim())
+    ?.trim().slice(0, 100) || "";
 }
 
 export function reminderForContact(candidate, contact) {

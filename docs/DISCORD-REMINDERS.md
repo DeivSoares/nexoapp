@@ -21,3 +21,14 @@ A integração não confirma pagamentos nem adiciona cobranças. Ela para de avi
 - Para instalar: publique o `firestore.rules` inteiro no projeto Firebase do Ascend, atualize a aplicação **Ascend Lembretes** com o pacote v3 e atualize o `dvswebbot` com o código novo. Preserve as variáveis de produção e mantenha `ASCEND_REMINDER_MODE=simulate`. No bot, adicione apenas `ASCEND_REMINDER_PREVIEW_USER` com o seu ID (não o ID do servidor nem o do bot). Publique o Ascend e teste pelo menu.
 - A conta dedicada da ponte segue sem escrita no financeiro ou nos consentimentos. Nos testes, ela só pode mudar o estado do pedido de prévia existente, sem mexer no texto, no autor ou no destinatário. O modelo salvo é lido na revalidação final das cobranças autorizadas quando o envio real estiver habilitado.
 
+## Resumo privado das cobranças enviadas
+
+Somente no modo `send`, a conta já configurada em `ASCEND_REMINDER_PREVIEW_USER` recebe uma embed por dia (horário de Brasília). A primeira rodada com um envio aceito pelo Discord abre a DM; rodadas seguintes editam a mesma mensagem. A lista mostra nome aprovado do cliente (quando disponível), conta Discord, horário e vencimento, sem valores. Não inclui prévias, simulações, DMs bloqueadas ou envios não confirmados. O aceite do Discord não prova leitura.
+
+Antes de ativar `send`, configure `ASCEND_REMINDER_STATE_DIR` como um caminho absoluto em armazenamento persistente e mantenha somente uma instância. Esse diretório guarda as reservas dos avisos, as confirmações e o identificador da DM editável. Se o primeiro envio do resumo ficar incerto, o bot não cria outro automaticamente para evitar duplicatas. As versões atualizadas da ponte e do bot podem ser publicadas com o modo `simulate`.
+
+### Limpeza dos registros operacionais
+
+Em `send`, depois de fechada a janela do resumo (dia atual e anterior), o bot confere periodicamente quais cobranças já presentes no resumo foram efetivamente baixadas no livro aprovado. Só então remove nome, conta Discord e detalhes do envio dos arquivos operacionais. Mantém por 30 dias apenas a chave antirrepetição e sua data de expiração. Não altera o Firestore nem edita ou apaga as DMs antigas. Ausência de cobrança, cancelamento, perda de consentimento e falhas de consulta não contam como baixa.
+
+
