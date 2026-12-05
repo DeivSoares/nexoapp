@@ -2,8 +2,9 @@ import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from "firebase/auth";
-import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, runTransaction, serverTimestamp } from "firebase/firestore";
 import { reminderCandidates, reminderForContact } from "./discord-reminder-model.mjs";
+import { makeDiscordMessage, exampleReminder } from "./discord-message.mjs";
 
 const required = name => {
   const value = process.env[name]?.trim();
@@ -17,6 +18,7 @@ const expected = digest("Bearer " + token);
 const companyId = required("ASCEND_BRIDGE_COMPANY");
 if (!/^[\w-]{1,100}$/.test(companyId)) throw Error("Empresa inválida.");
 const port = Number(process.env.ASCEND_BRIDGE_PORT || 5288);
+const publicBind = process.env.ASCEND_BRIDGE_PUBLIC_BIND === "true";
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error("Porta inválida.");
 const projectId = required("VITE_FIREBASE_PROJECT_ID");
 const firebase = initializeApp({ apiKey: required("VITE_FIREBASE_API_KEY"), projectId });
@@ -35,13 +37,48 @@ if (projectId.startsWith("demo-") || authHost || firestoreHost) {
 await signInWithEmailAndPassword(auth, required("ASCEND_BRIDGE_EMAIL"), required("ASCEND_BRIDGE_PASSWORD"));
 const read = (...segments) => getDocFromServer(doc(firestore, "companies", companyId, ...segments));
 
+const previewRef = doc(firestore, "companies", companyId, "discordReminderMessage", "preview");
+const previewIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+async function claimPreview() {
+  return runTransaction(firestore, async transaction => {
+    const pending = (await transaction.get(previewRef)).data();
+    if (!pending || pending.status !== "queued" || !previewIdPattern.test(pending.id)
+      || !(Date.now() - pending.requestedAt?.toMillis() < 115000)) return null;
+    const message = makeDiscordMessage(pending.template, exampleReminder, true);
+    transaction.update(previewRef, { status: "sending", updatedAt: serverTimestamp() });
+    return { id: pending.id, message };
+  });
+}
+
+async function closePreview(id, status) {
+  return runTransaction(firestore, async transaction => {
+    const pending = (await transaction.get(previewRef)).data();
+    if (!pending || pending.id !== id || pending.status !== "sending") return false;
+    transaction.update(previewRef, { status, updatedAt: serverTimestamp() });
+    return true;
+  });
+}
+
 createServer(async (req, res) => {
   const reply = (status, data) => {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(data));
   };
-  if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
   const path = req.url || "";
+  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live" });
+  if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
+  if (req.method === "POST") {
+    try {
+      if (path === "/discord-preview/claim") return reply(200, { preview: await claimPreview() });
+      const match = /^\/discord-preview\/([a-f0-9-]{36})\/(sent|dm-blocked|failed)$/.exec(path);
+      if (match && previewIdPattern.test(match[1])) return reply(await closePreview(match[1], match[2]) ? 200 : 404, {});
+      return reply(404, {});
+    } catch (error) {
+      console.error("Não foi possível atualizar o teste Discord:", error?.code ?? "erro");
+      return reply(503, {});
+    }
+  }
   if (req.method !== "GET" || !/^\/discord-reminders(?:\/[a-f0-9]{64})?$/.test(path)) return reply(404, {});
   try {
     const ledger = await read("finance", "main");
@@ -56,9 +93,13 @@ createServer(async (req, res) => {
       }
     }
     const reminders = (await Promise.all(candidates.map(async item => reminderForContact(item, await byContact.get(item.contactId))))).filter(Boolean);
-    return key ? (reminders.length ? reply(200, reminders[0]) : reply(404, {})) : reply(200, { reminders });
+    if (!key) return reply(200, { reminders });
+    if (!reminders.length) return reply(404, {});
+    const template = (await read("discordReminderMessage", "template")).data();
+    const reminder = reminders[0];
+    return reply(200, template ? { ...reminder, message: makeDiscordMessage(template, reminder) } : reminder);
   } catch (error) {
     console.error("Não foi possível consultar lembretes:", error?.code ?? "erro");
     return reply(503, {});
   }
-}).listen(port, "127.0.0.1", () => console.log("Ponte de lembretes ativa somente no loopback, porta " + port));
+}).listen(port, publicBind ? "0.0.0.0" : "127.0.0.1", () => console.log("Ponte de lembretes ativa, porta " + port));

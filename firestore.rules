@@ -145,6 +145,46 @@ service cloud.firestore {
       return isSignedIn() && signedDiscordWorkerFor(companyId);
     }
 
+    function validDiscordTemplate(data) {
+      return data.keys().hasAll(['format', 'title', 'text', 'color', 'footer'])
+        && data.keys().hasOnly(['format', 'title', 'text', 'color', 'footer'])
+        && data.format in ['text', 'embed']
+        && data.title is string && data.title.size() <= 120
+        && (data.format == 'text' || data.title.size() > 0)
+        && data.text is string && data.text.size() > 0 && data.text.size() <= 1700
+        && data.color is string && data.color.matches('^#[0-9A-Fa-f]{6}$')
+        && data.footer is string && data.footer.size() <= 120;
+    }
+
+    function validDiscordPreview(data) {
+      return data.keys().hasAll(['id', 'status', 'template', 'requestedAt', 'requestedBy'])
+        && data.keys().hasOnly(['id', 'status', 'template', 'requestedAt', 'requestedBy'])
+        && data.id is string && data.id.matches('^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')
+        && data.status == 'queued' && data.template is map && validDiscordTemplate(data.template)
+        && data.requestedAt == request.time && data.requestedBy == request.auth.uid;
+    }
+
+    match /companies/{companyId}/discordReminderMessage/template {
+      allow get: if managesCompanyUsers(companyId) || discordWorkerFor(companyId);
+      allow create, update: if managesCompanyUsers(companyId) && validDiscordTemplate(request.resource.data);
+    }
+
+    match /companies/{companyId}/discordReminderMessage/preview {
+      allow get: if managesCompanyUsers(companyId) || discordWorkerFor(companyId);
+      allow create: if managesCompanyUsers(companyId) && validDiscordPreview(request.resource.data);
+      allow update: if (managesCompanyUsers(companyId) && validDiscordPreview(request.resource.data)
+        && request.resource.data.id != resource.data.id
+        && resource.data.requestedAt + duration.value(1, 'm') <= request.time
+        && (!(resource.data.status in ['queued', 'sending'])
+          || resource.data.requestedAt + duration.value(2, 'm') <= request.time))
+        || (discordWorkerFor(companyId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.status == 'queued' && request.resource.data.status == 'sending'
+            && request.time < resource.data.requestedAt + duration.value(2, 'm'))
+            || (resource.data.status == 'sending' && request.resource.data.status in ['sent', 'dm-blocked', 'failed'])));
+    }
+
     match /companies/{companyId}/discordReminderContacts/{clientId} {
       allow get: if canEditFinance(companyId) || discordWorkerFor(companyId);
       allow create, update: if canEditFinance(companyId)

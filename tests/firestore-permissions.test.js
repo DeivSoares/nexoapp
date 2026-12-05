@@ -132,3 +132,35 @@ test("financeiro baixa cobrança existente e a ponte não a inclui mais nos lemb
   assert.equal(ledgerAfter.transactions[0].receivedBy, "fin");
   assert.deepEqual(reminderCandidates(ledgerAfter.transactions, "alpha", now), []);
 });
+
+test("editor exige administrador e a ponte só pode reivindicar e finalizar a prévia", async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, "companyMemberships/alpha-design-admin"), {companyId:"alpha",active:true,canManageUsers:true});
+    await setDoc(doc(db, "discordReminderWorkers/design-worker"), {companyId:"alpha",active:true});
+  });
+  const base = "companies/alpha/discordReminderMessage";
+  const ref = (uid, name) => doc(env.authenticatedContext(uid).firestore(), base + "/" + name);
+  const admin = "alpha-design-admin", worker = "design-worker";
+  const template = {format:"embed", title:"Vencimento", text:"Seu vencimento é hoje.", color:"#123ABC", footer:""};
+  await assertFails(setDoc(ref("fin","template"),template));
+  await assertFails(setDoc(ref(admin,"template"),{...template, discordUserId:"123456789012345678"}));
+  await assertFails(setDoc(ref(admin,"template"),{...template,text:"x".repeat(1701)}));
+  await assertSucceeds(setDoc(ref(admin,"template"),template));
+  await assertSucceeds(getDoc(ref(worker,"template")));
+  await assertFails(setDoc(ref(worker,"template"),template));
+  const request = {id:"12345678-abcd-4321-aaaa-123456789abc",status:"queued",template,requestedBy:admin,requestedAt:serverTimestamp()};
+  await assertFails(setDoc(ref("fin","preview"),{...request,requestedBy:"fin"}));
+  await assertFails(setDoc(ref(admin,"preview"),{...request,recipientId:"223456789012345678"}));
+  await assertFails(setDoc(ref(worker,"preview"),request));
+  await assertSucceeds(setDoc(ref(admin,"preview"),request));
+  await assertFails(updateDoc(ref(worker,"preview"),{status:"sent",updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(ref(worker,"preview"),{status:"sending",updatedAt:serverTimestamp(),template:{...template,title:"alterado"}}));
+  await assertSucceeds(updateDoc(ref(worker,"preview"),{status:"sending",updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(ref(worker,"preview"),{status:"sending",updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(ref(worker,"preview"),{status:"sent",updatedAt:serverTimestamp()}));
+  await assertFails(setDoc(ref(admin,"preview"),{...request,id:"12345678-abcd-4321-aaaa-123456789abd"}));
+  assert.equal((await assertSucceeds(getDoc(ref(admin,"preview")))).data().status,"sent");
+  await assertFails(getDoc(ref("other","preview")));
+});
+

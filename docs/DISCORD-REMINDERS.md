@@ -13,3 +13,11 @@ A ponte lê apenas o livro financeiro aprovado e autorizações da empresa confi
 5. Para uso real após validar, mantenha apenas uma instância ativa ou um diretório de estado compartilhado com criação atômica, e configure `ASCEND_REMINDER_STATE_DIR` num volume persistente. O bot reserva cada envio antes de chamar o Discord; envios cujo resultado ficou incerto não são repetidos automaticamente. A retirada da restrição de conta habilita somente usuários com autorização registrada.
 
 A integração não confirma pagamentos nem adiciona cobranças. Ela para de avisar quando o lançamento deixa de estar em aberto no livro financeiro. Se o ambiente ainda não oferece baixa manual, ela deve ser implementada antes de ativar avisos reais. Para desligar imediatamente, volte o modo para `off` e reinicie o bot ou desative a conta da ponte no Firestore.
+
+## Editor e prévia no Ascend
+
+- Administradores da empresa acessam **Mensagens do Discord** no menu lateral. Escolha texto simples ou embed com título, cor e rodapé. As variáveis `{{data_vencimento}}` e `{{quando_vence}}` são substituídas no aviso. Salvar o modelo não dispara mensagens nem altera o modo do bot.
+- **Enviar teste para mim** usa o rascunho atual com data fictícia. O bot aceita somente o ID fixo de `ASCEND_REMINDER_PREVIEW_USER` que você configurou no dvswebbot. Não há destinatário editável no site. Um teste em andamento expira em dois minutos e há intervalo mínimo de um minuto entre solicitações. A prévia funciona com os avisos de clientes em `simulate`.
+- Para instalar: publique o `firestore.rules` inteiro no projeto Firebase do Ascend, atualize a aplicação **Ascend Lembretes** com o pacote v3 e atualize o `dvswebbot` com o código novo. Preserve as variáveis de produção e mantenha `ASCEND_REMINDER_MODE=simulate`. No bot, adicione apenas `ASCEND_REMINDER_PREVIEW_USER` com o seu ID (não o ID do servidor nem o do bot). Publique o Ascend e teste pelo menu.
+- A conta dedicada da ponte segue sem escrita no financeiro ou nos consentimentos. Nos testes, ela só pode mudar o estado do pedido de prévia existente, sem mexer no texto, no autor ou no destinatário. O modelo salvo é lido na revalidação final das cobranças autorizadas quando o envio real estiver habilitado.
+

@@ -50,6 +50,7 @@ import { CollectionQueue } from "./CollectionQueue.jsx";
 import { canMarkCollectionReceived, markCollectionReceived } from "./collectionQueue.js";
 import ascendMark from "./assets/ascend-mark.svg";
 
+const DiscordMessagePage = lazy(() => import("./DiscordMessagePage.jsx"));
 const DiscordReminderSettings = lazy(() => import("./DiscordReminderSettings.jsx").then(module => ({ default: module.DiscordReminderSettings })));
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
 const themeStorageKey = "ascend-theme";
@@ -74,6 +75,7 @@ const pages = {
   overview: "Visão geral",
   clients: "Clientes",
   finance: "Financeiro",
+  discord: "Mensagens do Discord",
   services: "Serviços",
   team: "Equipe",
 };
@@ -976,7 +978,8 @@ export default function App() {
   const businessAccess = getCompanyBusinessAccess(membership);
   const canViewFinance = businessAccess.editFinance || (membership?.active === true && membership.businessRole === "Leitura");
   const [approvingBilling, setApprovingBilling] = useState(false);
-  const visiblePage = !canViewFinance && ["overview", "finance"].includes(currentPage) ? "clients" : currentPage;
+  const canDesignDiscord = businessAccess.admin && !!membership?.companyId;
+  const visiblePage = (!canViewFinance && ["overview", "finance"].includes(currentPage)) || (currentPage === "discord" && !canDesignDiscord) ? "clients" : currentPage;
   const [storageError, setStorageError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -1633,6 +1636,7 @@ export default function App() {
           <div className="nav-section-label">GESTÃO</div>
           <button className={`nav-item${currentPage === "clients" ? " is-active" : ""}`} type="button" data-page="clients" aria-current={currentPage === "clients" ? "page" : undefined} onClick={() => navigate("clients")}><span className="nav-icon" aria-hidden="true">◎</span><span>Clientes</span><span className="nav-count">{data.clients.length}</span></button>
           {canViewFinance && <button className={`nav-item${currentPage === "finance" ? " is-active" : ""}`} type="button" data-page="finance" aria-current={currentPage === "finance" ? "page" : undefined} onClick={() => navigate("finance")}><span className="nav-icon" aria-hidden="true">R$</span><span>Financeiro</span></button>}
+          {canDesignDiscord && <button className={`nav-item${currentPage === "discord" ? " is-active" : ""}`} type="button" data-page="discord" aria-current={currentPage === "discord" ? "page" : undefined} onClick={() => navigate("discord")}><span className="nav-icon" aria-hidden="true">✉</span><span>Mensagens do Discord</span></button>}
           <button className={`nav-item${currentPage === "services" ? " is-active" : ""}`} type="button" data-page="services" aria-current={currentPage === "services" ? "page" : undefined} onClick={() => navigate("services")}><span className="nav-icon" aria-hidden="true">⌘</span><span>Serviços</span></button>
           <button className={`nav-item${currentPage === "team" ? " is-active" : ""}`} type="button" data-page="team" aria-current={currentPage === "team" ? "page" : undefined} onClick={() => navigate("team")}><span className="nav-icon" aria-hidden="true">♙</span><span>Equipe</span></button>
         </nav>
@@ -1665,6 +1669,7 @@ export default function App() {
             const allocation = getFinanceAllocation(current.transactions, financePlan);
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
           }, "Separação para guardar e investir salva.", "finance")} />}
+          {visiblePage === "discord" && canDesignDiscord && <Suspense fallback={<p>Carregando mensagens…</p>}><DiscordMessagePage key={membership.companyId} companyId={membership.companyId} userId={user.uid} /></Suspense>}
           {currentPage === "services" && <ServicesPage {...common} canEdit={businessAccess.editOperations} onNew={() => { setEditingService(null); setDialogType("service"); }} onEdit={(service) => { setEditingService(service); setDialogType("service"); }} onDelete={(service) => deleteItem("services", service, `Excluir o serviço "${service.name}"?`)} onToggle={toggleService} />}
           {currentPage === "team" && <TeamPage
             {...common}

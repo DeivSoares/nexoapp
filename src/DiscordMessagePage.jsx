@@ -1,0 +1,104 @@
+import { useEffect, useState } from "react";
+import { doc, getDocFromServer, getFirestore, onSnapshot, runTransaction, serverTimestamp, setDoc } from "firebase/firestore";
+import { firebaseApp } from "./firebase.js";
+import { DEFAULT_DISCORD_TEMPLATE, exampleReminder, makeDiscordMessage, normalizeDiscordTemplate } from "../discord-message.mjs";
+
+const age = request => Date.now() - (request?.requestedAt?.toMillis?.() ?? Date.now());
+
+export default function DiscordMessagePage({ companyId, userId }) {
+  const [draft, setDraft] = useState(DEFAULT_DISCORD_TEMPLATE);
+  const [ready, setReady] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [request, setRequest] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+  const [, tick] = useState(0);
+  const pending = ["queued", "sending"].includes(request?.status);
+  const expired = pending && age(request) > 120000;
+  const cooldown = request && age(request) < 60000;
+  const reference = name => doc(getFirestore(firebaseApp), "companies", companyId, "discordReminderMessage", name);
+
+  useEffect(() => {
+    let active = true;
+    getDocFromServer(reference("template")).then(snapshot => {
+      if (!active) return;
+      if (snapshot.exists()) setDraft(normalizeDiscordTemplate(snapshot.data()));
+      setReady(true);
+    }).catch(() => { if (active) setMessage("Não foi possível carregar o modelo. Confira as regras do Firestore."); });
+    const unsubscribe = onSnapshot(reference("preview"), snapshot => {
+      if (active) { setRequest(snapshot.data() || null); setPreviewReady(true); }
+    }, () => { if (active) setMessage("Não foi possível consultar o status do teste."); });
+    const timer = window.setInterval(() => tick(current => current + 1), 1000);
+    return () => { active = false; unsubscribe(); window.clearInterval(timer); };
+  }, [companyId]);
+
+  async function apply(kind) {
+    if (!ready || busy || (kind === "preview" && (!previewReady || cooldown || pending && !expired))) return;
+    setBusy(kind);
+    setMessage("");
+    try {
+      const template = normalizeDiscordTemplate(draft);
+      if (kind === "template") {
+        await setDoc(reference("template"), template);
+        setDraft(template);
+        setMessage("Modelo salvo. A simulação dos clientes não foi alterada.");
+      } else {
+        const ref = reference("preview");
+        await runTransaction(getFirestore(firebaseApp), async transaction => {
+          const current = (await transaction.get(ref)).data();
+          const waiting = ["queued", "sending"].includes(current?.status);
+          if (current && age(current) < (waiting ? 121000 : 61000)) throw Error("Já existe um teste recente. Aguarde antes de tentar novamente.");
+          transaction.set(ref, { id: crypto.randomUUID(), status: "queued", template, requestedBy: userId, requestedAt: serverTimestamp() });
+        });
+        setMessage("Teste solicitado. O bot enviará somente para a conta de teste configurada.");
+      }
+    } catch (error) {
+      setMessage(error.code === "permission-denied" ? "Sem permissão ou teste recente. Confira as regras e aguarde antes de tentar novamente."
+        : error.message || "Não foi possível concluir a ação.");
+    } finally { setBusy(""); }
+  }
+
+  const field = name => event => setDraft(current => ({ ...current, [name]: event.target.value }));
+  const display = ready ? (() => { try { return makeDiscordMessage(draft, exampleReminder); } catch { return null; } })() : null;
+  const embed = display?.embeds?.[0];
+  const status = request && (expired ? "O teste expirou sem confirmação. Confira se a ponte e o bot estão atualizados e online."
+    : ({ queued: "Teste na fila.", sending: "Bot enviando o teste.", sent: "Discord confirmou o envio da DM de teste.",
+      "dm-blocked": "O Discord não permitiu enviar a DM para a conta de teste.", failed: "Envio não confirmado. Confira sua DM antes de tentar de novo." })[request.status]);
+
+  return <>
+    <header className="page-heading"><div><h1>Mensagens do Discord</h1><p>Personalize os lembretes de vencimento. Você pode testar o rascunho antes de salvar.</p></div></header>
+    <div className="discord-designer">
+      <form className="panel discord-designer-card" onSubmit={event => { event.preventDefault(); void apply("template"); }}>
+        <div className="form-field"><label htmlFor="discord-template-format">Formato</label>
+          <select id="discord-template-format" value={draft.format} onChange={field("format")} disabled={!ready || !!busy}>
+            <option value="text">Texto simples</option><option value="embed">Embed</option>
+          </select></div>
+        {draft.format === "embed" && <div className="form-field"><label htmlFor="discord-template-title">Título</label>
+          <input id="discord-template-title" value={draft.title} maxLength={120} onChange={field("title")} disabled={!ready || !!busy} /></div>}
+        <div className="form-field"><label htmlFor="discord-template-text">Texto da mensagem</label>
+          <textarea id="discord-template-text" rows={7} maxLength={1700} value={draft.text} onChange={field("text")} disabled={!ready || !!busy} />
+          <small>{"Use {{data_vencimento}} para inserir a data e {{quando_vence}} para mostrar “hoje” ou “em três dias”."}</small></div>
+        {draft.format === "embed" && <>
+          <div className="form-field"><label htmlFor="discord-template-color">Cor lateral</label>
+            <input id="discord-template-color" type="color" value={draft.color} onChange={field("color")} disabled={!ready || !!busy} /></div>
+          <div className="form-field"><label htmlFor="discord-template-footer">Rodapé (opcional)</label>
+            <input id="discord-template-footer" value={draft.footer} maxLength={120} onChange={field("footer")} disabled={!ready || !!busy} /></div>
+        </>}
+        <div className="row-actions">
+          <button className="button button-primary" type="submit" disabled={!display || !!busy}>{busy === "template" ? "Salvando…" : "Salvar modelo"}</button>
+          <button className="button button-secondary" type="button" onClick={() => void apply("preview")}
+            disabled={!display || !!busy || !previewReady || !!cooldown || pending && !expired}>{busy === "preview" ? "Solicitando…" : "Enviar teste para mim"}</button>
+        </div>
+        {message && <p role="status">{message}</p>}
+        {status && <small role="status">{status}</small>}
+      </form>
+      <section className="panel discord-designer-card" aria-label="Prévia da mensagem">
+        <h2>Prévia da mensagem</h2><p>Exemplo com data fictícia. O teste não usa dados de clientes.</p>
+        {!ready ? <p>Carregando modelo…</p> : !display ? <p>Preencha os campos do modelo para ver a prévia.</p>
+          : embed ? <div className="discord-embed-preview" style={{ borderLeftColor: draft.color }}>
+            <strong>{embed.title}</strong><span>{embed.description}</span>{embed.footer && <small>{embed.footer.text}</small>}
+          </div> : <div className="discord-text-preview">{display.content}</div>}
+      </section>
+    </div>
+  </>;
+}
