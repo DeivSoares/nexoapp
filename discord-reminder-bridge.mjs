@@ -66,12 +66,12 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   const path = req.url || "";
-  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live" });
+  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "preview-v5" });
   if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
   if (req.method === "POST") {
     try {
       if (path === "/discord-preview/claim") return reply(200, { preview: await claimPreview() });
-      const match = /^\/discord-preview\/([a-f0-9-]{36})\/(sent|dm-blocked|failed)$/.exec(path);
+      const match = /^\/discord-preview\/([a-f0-9-]{36})\/(sent|dm-blocked|image-failed|failed)$/.exec(path);
       if (match && previewIdPattern.test(match[1])) return reply(await closePreview(match[1], match[2]) ? 200 : 404, {});
       return reply(404, {});
     } catch (error) {

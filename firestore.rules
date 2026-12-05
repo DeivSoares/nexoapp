@@ -171,25 +171,29 @@ service cloud.firestore {
         && data.requestedAt == request.time && data.requestedBy == request.auth.uid;
     }
 
+    function canManageDiscordDesigner(companyId) {
+      return managesCompanyUsers(companyId)
+        && request.auth.token.get('email', '').lower() == 'deivsoares@nexoapp-b090f.firebaseapp.com';
+    }
+
     match /companies/{companyId}/discordReminderMessage/template {
-      allow get: if managesCompanyUsers(companyId) || discordWorkerFor(companyId);
-      allow create, update: if managesCompanyUsers(companyId) && validDiscordTemplate(request.resource.data);
+      allow get: if canManageDiscordDesigner(companyId) || discordWorkerFor(companyId);
+      allow create, update: if canManageDiscordDesigner(companyId) && validDiscordTemplate(request.resource.data);
     }
 
     match /companies/{companyId}/discordReminderMessage/preview {
-      allow get: if managesCompanyUsers(companyId) || discordWorkerFor(companyId);
-      allow create: if managesCompanyUsers(companyId) && validDiscordPreview(request.resource.data);
-      allow update: if (managesCompanyUsers(companyId) && validDiscordPreview(request.resource.data)
+      allow get: if canManageDiscordDesigner(companyId) || discordWorkerFor(companyId);
+      allow create: if canManageDiscordDesigner(companyId) && validDiscordPreview(request.resource.data);
+      allow update: if (canManageDiscordDesigner(companyId) && validDiscordPreview(request.resource.data)
         && request.resource.data.id != resource.data.id
-        && resource.data.requestedAt + duration.value(1, 'm') <= request.time
-        && (!(resource.data.status in ['queued', 'sending'])
+        && (resource.data.status in ['sent', 'dm-blocked', 'image-failed', 'failed']
           || resource.data.requestedAt + duration.value(2, 'm') <= request.time))
         || (discordWorkerFor(companyId)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
           && request.resource.data.updatedAt == request.time
           && ((resource.data.status == 'queued' && request.resource.data.status == 'sending'
             && request.time < resource.data.requestedAt + duration.value(2, 'm'))
-            || (resource.data.status == 'sending' && request.resource.data.status in ['sent', 'dm-blocked', 'failed'])));
+            || (resource.data.status == 'sending' && request.resource.data.status in ['sent', 'dm-blocked', 'image-failed', 'failed'])));
     }
 
     match /companies/{companyId}/discordReminderContacts/{clientId} {

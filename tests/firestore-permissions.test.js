@@ -137,13 +137,17 @@ test("editor exige administrador e a ponte só pode reivindicar e finalizar a pr
   await env.withSecurityRulesDisabled(async context => {
     const db = context.firestore();
     await setDoc(doc(db, "companyMemberships/alpha-design-admin"), {companyId:"alpha",active:true,canManageUsers:true});
+    await setDoc(doc(db, "companyMemberships/alpha-other-admin"), {companyId:"alpha",active:true,canManageUsers:true});
     await setDoc(doc(db, "discordReminderWorkers/design-worker"), {companyId:"alpha",active:true});
   });
   const base = "companies/alpha/discordReminderMessage";
-  const ref = (uid, name) => doc(env.authenticatedContext(uid).firestore(), base + "/" + name);
+  const ref = (uid, name) => doc(env.authenticatedContext(uid, {email:uid === "alpha-design-admin"
+    ? "deivsoares@nexoapp-b090f.firebaseapp.com" : "other@nexoapp-b090f.firebaseapp.com"}).firestore(), base + "/" + name);
   const admin = "alpha-design-admin", worker = "design-worker";
   const template = {format:"embed", title:"Vencimento", text:"Seu vencimento é hoje.", color:"#123ABC", footer:""};
   await assertFails(setDoc(ref("fin","template"),template));
+  await assertFails(setDoc(ref("alpha-other-admin","template"),template));
+  await assertFails(getDoc(ref("alpha-other-admin","preview")));
   await assertFails(setDoc(ref(admin,"template"),{...template, discordUserId:"123456789012345678"}));
   await assertFails(setDoc(ref(admin,"template"),{...template,text:"x".repeat(1701)}));
   await assertSucceeds(setDoc(ref(admin,"template"),template));
@@ -160,9 +164,11 @@ test("editor exige administrador e a ponte só pode reivindicar e finalizar a pr
   await assertFails(updateDoc(ref(worker,"preview"),{status:"sending",updatedAt:serverTimestamp(),template:{...template,title:"alterado"}}));
   await assertSucceeds(updateDoc(ref(worker,"preview"),{status:"sending",updatedAt:serverTimestamp()}));
   await assertFails(updateDoc(ref(worker,"preview"),{status:"sending",updatedAt:serverTimestamp()}));
+  const retry = {...request,id:"12345678-abcd-4321-aaaa-123456789abd"};
+  await assertFails(setDoc(ref(admin,"preview"),retry));
   await assertSucceeds(updateDoc(ref(worker,"preview"),{status:"sent",updatedAt:serverTimestamp()}));
-  await assertFails(setDoc(ref(admin,"preview"),{...request,id:"12345678-abcd-4321-aaaa-123456789abd"}));
   assert.equal((await assertSucceeds(getDoc(ref(admin,"preview")))).data().status,"sent");
+  await assertSucceeds(setDoc(ref(admin,"preview"),retry));
   await assertFails(getDoc(ref("other","preview")));
 });
 

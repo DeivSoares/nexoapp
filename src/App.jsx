@@ -44,6 +44,7 @@ import {
 import { getUserProfile, validateProfilePhotoUrl } from "./profile.js";
 import { usernameToFirebaseEmail } from "./auth.js";
 import { getCompanyBusinessAccess } from "./membership.js";
+import { canManageDiscordDesigner } from "./discordDesignerAccess.js";
 import { billingSnapshot, getBillingChanges } from "./billingReview.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { CollectionQueue } from "./CollectionQueue.jsx";
@@ -978,7 +979,7 @@ export default function App() {
   const businessAccess = getCompanyBusinessAccess(membership);
   const canViewFinance = businessAccess.editFinance || (membership?.active === true && membership.businessRole === "Leitura");
   const [approvingBilling, setApprovingBilling] = useState(false);
-  const canDesignDiscord = businessAccess.admin && !!membership?.companyId;
+  const canDesignDiscord = canManageDiscordDesigner(membership, user?.email);
   const visiblePage = (!canViewFinance && ["overview", "finance"].includes(currentPage)) || (currentPage === "discord" && !canDesignDiscord) ? "clients" : currentPage;
   const [storageError, setStorageError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);

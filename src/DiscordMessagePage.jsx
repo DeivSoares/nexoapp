@@ -9,7 +9,7 @@ function PreviewImage({ url, alt, className }) {
     : <img className={className} src={url} alt={alt} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-const age = request => Date.now() - (request?.requestedAt?.toMillis?.() ?? Date.now());
+import { previewWaitMs } from "./discordDesignerAccess.js";
 
 export default function DiscordMessagePage({ companyId, userId }) {
   const [draft, setDraft] = useState(DEFAULT_DISCORD_TEMPLATE);
@@ -21,8 +21,8 @@ export default function DiscordMessagePage({ companyId, userId }) {
   const [message, setMessage] = useState("");
   const [, tick] = useState(0);
   const pending = ["queued", "sending"].includes(request?.status);
-  const expired = pending && age(request) > 120000;
-  const cooldown = request && age(request) < 60000;
+  const waitMs = previewWaitMs(request);
+  const expired = pending && waitMs === 0;
   const reference = name => doc(getFirestore(firebaseApp), "companies", companyId, "discordReminderMessage", name);
 
   useEffect(() => {
@@ -33,14 +33,14 @@ export default function DiscordMessagePage({ companyId, userId }) {
       setReady(true);
     }).catch(() => { if (active) setMessage("Não foi possível carregar o modelo. Confira as regras do Firestore."); });
     const unsubscribe = onSnapshot(reference("preview"), snapshot => {
-      if (active) { setRequest(snapshot.data() || null); setPreviewReady(true); }
+      if (active) { setRequest(snapshot.data({ serverTimestamps: "estimate" }) || null); setPreviewReady(true); }
     }, () => { if (active) setMessage("Não foi possível consultar o status do teste."); });
     const timer = window.setInterval(() => tick(current => current + 1), 1000);
     return () => { active = false; unsubscribe(); window.clearInterval(timer); };
   }, [companyId]);
 
   async function apply(kind) {
-    if (!ready || busy || (kind === "preview" && (!previewReady || cooldown || pending && !expired))) return;
+    if (!ready || busy || (kind === "preview" && (!previewReady || waitMs > 0))) return;
     setBusy(kind);
     setMessage("");
     try {
@@ -53,14 +53,13 @@ export default function DiscordMessagePage({ companyId, userId }) {
         const ref = reference("preview");
         await runTransaction(getFirestore(firebaseApp), async transaction => {
           const current = (await transaction.get(ref)).data();
-          const waiting = ["queued", "sending"].includes(current?.status);
-          if (current && age(current) < (waiting ? 121000 : 61000)) throw Error("Já existe um teste recente. Aguarde antes de tentar novamente.");
+          if (previewWaitMs(current) > 0) throw Error("O teste anterior ainda está em andamento.");
           transaction.set(ref, { id: crypto.randomUUID(), status: "queued", template, requestedBy: userId, requestedAt: serverTimestamp() });
         });
         setMessage("Teste solicitado. O bot enviará somente para a conta de teste configurada.");
       }
     } catch (error) {
-      setMessage(error.code === "permission-denied" ? "Sem permissão ou teste recente. Confira as regras e aguarde antes de tentar novamente."
+      setMessage(error.code === "permission-denied" ? "O acesso ao editor é exclusivo da conta deivsoares. Se estiver nela, confira se publicou as regras mais recentes."
         : error.message || "Não foi possível concluir a ação.");
     } finally { setBusy(""); }
   }
@@ -75,7 +74,8 @@ export default function DiscordMessagePage({ companyId, userId }) {
   const embed = display?.embeds?.[0];
   const status = request && (expired ? "O teste expirou sem confirmação. Confira se a ponte e o bot estão atualizados e online."
     : ({ queued: "Teste na fila.", sending: "Bot enviando o teste.", sent: "Discord confirmou o envio da DM de teste.",
-      "dm-blocked": "O Discord não permitiu enviar a DM para a conta de teste.", failed: "Envio não confirmado. Confira sua DM antes de tentar de novo." })[request.status]);
+      "dm-blocked": "O Discord não permitiu enviar a DM para a conta de teste.",
+      "image-failed": "Não foi possível baixar uma das imagens. Confira se o link abre diretamente um PNG, JPG, GIF ou WebP público de até 3 MB.", failed: "Envio não confirmado. Confira sua DM antes de tentar de novo." })[request.status]);
 
   return <>
     <header className="page-heading"><div><h1>Mensagens do Discord</h1><p>Personalize os lembretes de vencimento. Você pode testar o rascunho antes de salvar.</p></div></header>
@@ -107,7 +107,7 @@ export default function DiscordMessagePage({ companyId, userId }) {
         <div className="row-actions">
           <button className="button button-primary" type="submit" disabled={!display || !!busy}>{busy === "template" ? "Salvando…" : "Salvar modelo"}</button>
           <button className="button button-secondary" type="button" onClick={() => void apply("preview")}
-            disabled={!display || !!busy || !previewReady || !!cooldown || pending && !expired}>{busy === "preview" ? "Solicitando…" : "Enviar teste para mim"}</button>
+            disabled={!display || !!busy || !previewReady || waitMs > 0}>{busy === "preview" ? "Solicitando…" : waitMs > 0 ? "Teste em andamento (" + Math.ceil(waitMs / 1000) + " s)" : "Enviar teste para mim"}</button>
         </div>
         {message && <p role="status">{message}</p>}
         {status && <small role="status">{status}</small>}

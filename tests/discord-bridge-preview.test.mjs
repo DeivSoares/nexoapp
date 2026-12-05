@@ -36,7 +36,7 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
       await setDoc(doc(db,"discordReminderWorkers",user.uid),{active:true,companyId:"alpha"});
       await setDoc(doc(db,"companyMemberships","demo-admin"),{active:true,companyId:"alpha",canManageUsers:true});
     });
-    const editor = doc(env.authenticatedContext("demo-admin").firestore(),path);
+    const editor = doc(env.authenticatedContext("demo-admin",{email:"deivsoares@nexoapp-b090f.firebaseapp.com"}).firestore(),path);
     const id = "12345678-abcd-4321-aaaa-123456789abc";
     const template = {format:"embed",title:"Vencimento {{quando_vence}}",text:"Data: {{data_vencimento}}",color:"#0066FF",footer:"Teste",thumbnailUrl:"https://images.example.com/thumb.png",imageUrl:"https://images.example.com/banner.png"};
     await setDoc(editor,{id,status:"queued",template,requestedBy:"demo-admin",requestedAt:serverTimestamp()});
@@ -68,6 +68,11 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.equal((await post(id+"/sent")).status,200);
     assert.equal((await post(id+"/sent")).status,404);
     assert.equal((await getDoc(editor)).data().status,"sent");
+    const nextId = "12345678-abcd-4321-aaaa-123456789abd";
+    await setDoc(editor,{id:nextId,status:"queued",template,requestedBy:"demo-admin",requestedAt:serverTimestamp()});
+    assert.equal((await (await post("claim")).json()).preview.id,nextId);
+    assert.equal((await post(nextId+"/image-failed")).status,200);
+    assert.equal((await getDoc(editor)).data().status,"image-failed");
   } finally {
     if(cp && cp.exitCode===null){cp.kill();await once(cp,"exit");}
     await env.cleanup();await deleteApp(app);
