@@ -42,6 +42,6 @@ export function collectionWhatsAppUrl(item) {
   const hello = item.clientName ? "Olá, " + item.clientName + "! " : "Olá! ";
   const description = item.description ? " referente a " + item.description : "";
   const message = hello + "Passando para lembrar do pagamento" + description + ", no valor de " + formatCurrency(item.amount)
-    + ", com vencimento em " + date + ". Se já tiver feito o pagamento, pode desconsiderar este lembrete. Obrigado!";
+    + ", com vencimento em " + date + ". Se já realizou o pagamento, por favor, envie o comprovante por aqui para que possamos confirmar. Obrigado!";
   return "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
 }

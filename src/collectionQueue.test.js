@@ -25,6 +25,7 @@ test("gera link direto com texto codificado e não cria link com número inváli
   assert.equal(url.origin, "https://wa.me");
   assert.equal(url.pathname, "/5511999990000");
   assert.match(url.searchParams.get("text"), /Cliente fictício.*Serviço & manutenção.*100,00.*05\/12\/2026/);
+  assert.ok(url.searchParams.get("text").includes("Se já realizou o pagamento, por favor, envie o comprovante por aqui para que possamos confirmar."));
   assert.equal(collectionWhatsAppUrl({ ...item, whatsapp: "12345" }), null);
   assert.equal(collectionWhatsAppUrl({ ...item, whatsapp: "https://example.com" }), null);
   assert.equal(new URL(collectionWhatsAppUrl({ ...item, whatsapp: "+1 (202) 555-0100" })).pathname, "/12025550100");
