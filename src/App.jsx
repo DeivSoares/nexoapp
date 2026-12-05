@@ -46,10 +46,13 @@ import { getCompanyBusinessAccess } from "./membership.js";
 import { canManageDiscordDesigner } from "./discordDesignerAccess.js";
 import { useDiscordFinanceActions } from "./discordFinanceActions.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
-import { canMarkCollectionReceived, markCollectionReceived } from "./collectionQueue.js";
+import { canMarkCollectionReceived, financeWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
+import { subscribeWhatsAppTemplate } from "./whatsAppSettings.js";
+import WhatsAppIcon from "./WhatsAppIcon.jsx";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const DiscordMessagePage = lazy(() => import("./DiscordMessagePage.jsx"));
+const WhatsAppMessagePage = lazy(() => import("./WhatsAppMessagePage.jsx"));
 const DiscordReminderSettings = lazy(() => import("./DiscordReminderSettings.jsx").then(module => ({ default: module.DiscordReminderSettings })));
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
 const themeStorageKey = "ascend-theme";
@@ -75,6 +78,7 @@ const pages = {
   clients: "Clientes",
   finance: "Financeiro",
   discord: "Mensagens do Discord",
+  whatsapp: "Mensagens do WhatsApp",
   services: "Serviços",
   team: "Equipe",
 };
@@ -588,8 +592,17 @@ function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmR
   );
 }
 
-function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, onReceive, discordAccess }) {
+function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, onReceive, discordAccess, whatsAppCompanyId }) {
   const discord = useDiscordFinanceActions(discordAccess);
+  const [whatsApp, setWhatsApp] = useState(null);
+  useEffect(() => {
+    if (!whatsAppCompanyId) return;
+    return subscribeWhatsAppTemplate(whatsAppCompanyId,
+      text => setWhatsApp({ companyId: whatsAppCompanyId, text }),
+      () => setWhatsApp({ companyId: whatsAppCompanyId, error: true }));
+  }, [whatsAppCompanyId]);
+  const activeWhatsApp = whatsApp?.companyId === whatsAppCompanyId ? whatsApp : null;
+  const clientsById = useMemo(() => new Map(data.clients.map(client => [client.id, client])), [data.clients]);
   const [draftPlan, setDraftPlan] = useState(() => ({
     savingPercent: data.financePlan?.savingPercent ?? 0,
     savingFixed: data.financePlan?.savingFixed ?? 0,
@@ -623,6 +636,7 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
         </div>}
       />
       {discordAccess && discord.notice && <p className="notice" role="status">{discord.notice}</p>}
+      {activeWhatsApp?.error && <p className="notice" role="status">Modelo do WhatsApp indisponível. Confira a configuração em Mensagens do WhatsApp.</p>}
       <section className="finance-summary">
         <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong></article>
         <article className="finance-card expense"><span>Despesas registradas</span><strong>{formatCurrency(expense)}</strong></article>
@@ -633,7 +647,9 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
         <section className="panel table-panel">
           <div className="panel-heading"><div><h2>Lançamentos</h2><p>{formatCurrency(pending)} aguardando recebimento</p></div></div>
           <DataTable columns={["DESCRIÇÃO", "CATEGORIA", "DATA", "TIPO", "VALOR", "STATUS", "AÇÕES"]}>
-            {transactions.map((entry) => <tr key={entry.id}>
+            {transactions.map((entry) => {
+              const whatsAppUrl = financeWhatsAppUrl(entry, clientsById.get(entry.clientId), activeWhatsApp?.text);
+              return <tr key={entry.id}>
               <td><strong className="table-strong">{entry.description}</strong></td><td>{entry.category}</td><td>{formatShortDate(entry.date)}</td>
               <td><span className={entry.type === "income" ? "positive" : ""}>{entry.type === "income" ? "Receita" : "Despesa"}</span></td>
               <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
@@ -643,12 +659,17 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
                     onClick={() => void discord.request("manual", entry)} aria-label={"Enviar cobrança pelo Discord: " + entry.description} title="Enviar pelo Discord">
                     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M19.73 4.87a18.1 18.1 0 0 0-4.46-1.38c-.19.34-.42.8-.58 1.16a16.8 16.8 0 0 0-5.38 0c-.16-.37-.39-.82-.58-1.16a18.1 18.1 0 0 0-4.46 1.38C1.45 9.04.68 13.1 1.06 17.1a18.1 18.1 0 0 0 5.47 2.76c.44-.6.83-1.22 1.17-1.89-.64-.24-1.25-.54-1.83-.88l.45-.36c3.53 1.63 7.35 1.63 10.84 0l.45.36c-.58.34-1.2.64-1.84.88.34.67.73 1.3 1.17 1.89a18.1 18.1 0 0 0 5.47-2.76c.45-4.64-.77-8.66-2.68-12.23ZM8.4 14.7c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.85 2.16-1.92 2.16Zm7.2 0c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.84 2.16-1.92 2.16Z" /></svg>
                   </button>}
+                {whatsAppUrl && <a className="row-action finance-action finance-action-whatsapp" href={whatsAppUrl}
+                  target="_blank" rel="noopener noreferrer" aria-label={"Abrir cobrança no WhatsApp: " + entry.description} title="Abrir no WhatsApp">
+                  <WhatsAppIcon />
+                </a>}
                 {canEdit && canMarkCollectionReceived(entry) && <button className="row-action renewal-confirm finance-action" type="button" onClick={() => onReceive(entry)} aria-label={"Marcar como recebido: " + entry.description} title="Marcar como recebido">
                   <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4 4L19 6" /></svg>
                 </button>}
                 {canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={"Excluir lançamento " + entry.description} title="Excluir lançamento">×</button>}
               </div></td>
-            </tr>)}
+            </tr>;
+            })}
             {!transactions.length && <tr><td colSpan="7" className="empty-state">{data.transactions.length ? "Nenhum lançamento encontrado." : "Adicione seu primeiro lançamento."}</td></tr>}
           </DataTable>
         </section>
@@ -941,7 +962,9 @@ export default function App() {
   const businessAccess = getCompanyBusinessAccess(membership);
   const canViewFinance = businessAccess.editFinance || (membership?.active === true && membership.businessRole === "Leitura");
   const canDesignDiscord = canManageDiscordDesigner(membership, user?.email);
-  const visiblePage = (!canViewFinance && ["overview", "finance"].includes(currentPage)) || (currentPage === "discord" && !canDesignDiscord) ? "clients" : currentPage;
+  const canDesignWhatsApp = canDesignDiscord;
+  const visiblePage = (!canViewFinance && ["overview", "finance"].includes(currentPage)) ||
+    (currentPage === "discord" && !canDesignDiscord) || (currentPage === "whatsapp" && !canDesignWhatsApp) ? "clients" : currentPage;
   const [storageError, setStorageError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -1585,6 +1608,7 @@ export default function App() {
           <button className={`nav-item${currentPage === "clients" ? " is-active" : ""}`} type="button" data-page="clients" aria-current={currentPage === "clients" ? "page" : undefined} onClick={() => navigate("clients")}><span className="nav-icon" aria-hidden="true">◎</span><span>Clientes</span><span className="nav-count">{data.clients.length}</span></button>
           {canViewFinance && <button className={`nav-item${currentPage === "finance" ? " is-active" : ""}`} type="button" data-page="finance" aria-current={currentPage === "finance" ? "page" : undefined} onClick={() => navigate("finance")}><span className="nav-icon" aria-hidden="true">R$</span><span>Financeiro</span></button>}
           {canDesignDiscord && <button className={`nav-item${currentPage === "discord" ? " is-active" : ""}`} type="button" data-page="discord" aria-current={currentPage === "discord" ? "page" : undefined} onClick={() => navigate("discord")}><span className="nav-icon" aria-hidden="true">✉</span><span>Mensagens do Discord</span></button>}
+          {canDesignWhatsApp && <button className={`nav-item${currentPage === "whatsapp" ? " is-active" : ""}`} type="button" data-page="whatsapp" aria-current={currentPage === "whatsapp" ? "page" : undefined} onClick={() => navigate("whatsapp")}><span className="nav-icon" aria-hidden="true"><WhatsAppIcon /></span><span>Mensagens do WhatsApp</span></button>}
           <button className={`nav-item${currentPage === "services" ? " is-active" : ""}`} type="button" data-page="services" aria-current={currentPage === "services" ? "page" : undefined} onClick={() => navigate("services")}><span className="nav-icon" aria-hidden="true">⌘</span><span>Serviços</span></button>
           <button className={`nav-item${currentPage === "team" ? " is-active" : ""}`} type="button" data-page="team" aria-current={currentPage === "team" ? "page" : undefined} onClick={() => navigate("team")}><span className="nav-icon" aria-hidden="true">♙</span><span>Equipe</span></button>
         </nav>
@@ -1613,11 +1637,12 @@ export default function App() {
         <main className={`page-content${pageTransition ? ` ${pageTransition}` : ""}`} id="page-content" tabIndex="-1">
           {visiblePage === "overview" && canViewFinance && <Overview data={{ ...data, activity: [...data.financeActivity || [], ...data.activity].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }} canEdit={businessAccess.editOperations} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
           {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} />}
-          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} discordAccess={canDesignDiscord && membership?.companyId === "dvsweb" ? { companyId: membership.companyId, userId: user.uid } : null} onReceive={handleReceiveCollection} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
+          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} whatsAppCompanyId={canDesignWhatsApp ? membership.companyId : null} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} discordAccess={canDesignDiscord && membership?.companyId === "dvsweb" ? { companyId: membership.companyId, userId: user.uid } : null} onReceive={handleReceiveCollection} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
             const allocation = getFinanceAllocation(current.transactions, financePlan);
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
           }, "Separação para guardar e investir salva.", "finance")} />}
           {visiblePage === "discord" && canDesignDiscord && <Suspense fallback={<p>Carregando mensagens…</p>}><DiscordMessagePage key={membership.companyId} companyId={membership.companyId} userId={user.uid} /></Suspense>}
+          {visiblePage === "whatsapp" && canDesignWhatsApp && <Suspense fallback={<p>Carregando mensagens…</p>}><WhatsAppMessagePage key={membership.companyId} companyId={membership.companyId} /></Suspense>}
           {currentPage === "services" && <ServicesPage {...common} canEdit={businessAccess.editOperations} onNew={() => { setEditingService(null); setDialogType("service"); }} onEdit={(service) => { setEditingService(service); setDialogType("service"); }} onDelete={(service) => deleteItem("services", service, `Excluir o serviço "${service.name}"?`)} onToggle={toggleService} />}
           {currentPage === "team" && <TeamPage
             {...common}

@@ -222,6 +222,15 @@ service cloud.firestore {
                   ['sent', 'report-unconfirmed', 'not-eligible', 'filtered', 'dm-blocked', 'delivery-unconfirmed', 'failed'])))));
     }
 
+    match /companies/{companyId}/whatsappCollectionMessage/template {
+      allow get: if canManageDiscordDesigner(companyId);
+      allow create, update: if canManageDiscordDesigner(companyId)
+        && request.resource.data.keys().hasOnly(['text'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 1200;
+    }
+
     match /companies/{companyId}/discordReminderMessage/template {
       allow get: if canManageDiscordDesigner(companyId) || discordWorkerFor(companyId);
       allow create, update: if canManageDiscordDesigner(companyId) && validDiscordTemplate(request.resource.data);

@@ -1,4 +1,5 @@
-import { formatCurrency, isReceivedRevenue } from "./data.js";
+import { isReceivedRevenue } from "./data.js";
+import { DEFAULT_WHATSAPP_TEMPLATE, renderWhatsAppMessage } from "./whatsAppMessage.js";
 
 function dayKey(date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
@@ -52,17 +53,19 @@ export function collectionQueue(transactions, clients, today = new Date()) {
   }).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export function collectionWhatsAppUrl(item) {
+export function financeWhatsAppUrl(entry, client, template) {
+  if (!template || !entry.clientId || client?.id !== entry.clientId || !canMarkCollectionReceived(entry)) return null;
+  return collectionWhatsAppUrl({ ...entry, clientName: client.name || client.company, whatsapp: client.whatsapp }, template);
+}
+
+export function collectionWhatsAppUrl(item, template = DEFAULT_WHATSAPP_TEMPLATE) {
   const raw = String(item.whatsapp ?? "").trim();
   if (!/^\+?[\d\s().-]+$/.test(raw)) return null;
   const digits = raw.replace(/\D/g, "");
   const phone = raw.startsWith("+") || /^55\d{10,11}$/.test(digits) ? digits
     : /^\d{10,11}$/.test(digits) ? "55" + digits : "";
   if (!/^[1-9]\d{7,14}$/.test(phone) || (phone.startsWith("55") && !/^55[1-9]\d[2-9]\d{7,8}$/.test(phone))) return null;
-  const date = item.date.split("-").reverse().join("/");
-  const hello = item.clientName ? "Olá, " + item.clientName + "! " : "Olá! ";
-  const description = item.description ? " referente a " + item.description : "";
-  const message = hello + "Passando para lembrar do pagamento" + description + ", no valor de " + formatCurrency(item.amount)
-    + ", com vencimento em " + date + ". Se já realizou o pagamento, por favor, envie o comprovante por aqui para que possamos confirmar. Obrigado!";
-  return "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
+  const message = renderWhatsAppMessage(template, item);
+  const query = new URLSearchParams({ text: message }).toString().replaceAll("+", "%20");
+  return "https://wa.me/" + phone + "?" + query;
 }

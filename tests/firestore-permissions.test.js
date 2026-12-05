@@ -204,3 +204,33 @@ test("live billing snapshots stay current and do not expose the full client docu
   await assertSucceeds(updateDoc(doc(ops,base+"data/main"),{clients:[],billingRevision:2}));
   await assertFails(getDoc(doc(worker,projection)));
 });
+
+test("apenas deivsoares com administração da empresa pode ler e editar o modelo de WhatsApp", async () => {
+  const ownerEmail = "deivsoares@nexoapp-b090f.firebaseapp.com";
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, "companyMemberships/whats-owner"), { companyId: "alpha", active: true, canManageUsers: true });
+    await setDoc(doc(db, "companyMemberships/whats-other-admin"), { companyId: "alpha", active: true, canManageUsers: true });
+    await setDoc(doc(db, "discordReminderWorkers/whats-bot"), { companyId: "alpha", active: true });
+  });
+  const ref = (uid, auth, company = "alpha") => doc(env.authenticatedContext(uid, auth).firestore(), "companies", company, "whatsappCollectionMessage", "template");
+  const owner = ref("whats-owner", { email: ownerEmail });
+  const template = { text: "Olá {{cliente}}, envie o comprovante se já pagou." };
+  await assertSucceeds(getDoc(owner));
+  await assertSucceeds(setDoc(owner, template));
+  await assertSucceeds(setDoc(owner, { text: "Modelo atualizado" }));
+  assert.equal((await assertSucceeds(getDoc(owner))).data().text, "Modelo atualizado");
+  await assertFails(setDoc(owner, { text: "" }));
+  await assertFails(setDoc(owner, { text: "x".repeat(1201) }));
+  await assertFails(setDoc(owner, { ...template, secret: true }));
+  await assertFails(deleteDoc(owner));
+  for (const denied of [
+    ref("fin", { email: ownerEmail }),
+    ref("whats-other-admin", { email: "outro@example.com" }),
+    ref("whats-bot", {}),
+    ref("whats-owner", { email: ownerEmail }, "beta"),
+  ]) {
+    await assertFails(getDoc(denied));
+    await assertFails(setDoc(denied, template));
+  }
+});
