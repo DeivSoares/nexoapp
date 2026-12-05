@@ -487,3 +487,15 @@ td { border-color: #ffffff8f; }
   *,*::before,*::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
   .page-content.is-fading-out,.page-content.is-fading-in { animation: none; }
 }
+
+.collection-panel .empty-state { margin: 0; padding: 20px; }
+.collection-group { padding: 0 18px 14px; }
+.collection-group h3 { margin: 10px 0 6px; font-size: 13px; }
+.collection-group h3 span { margin-left: 5px; color: var(--muted); }
+.collection-group ul { list-style: none; margin: 0; padding: 0; }
+.collection-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+.collection-copy { flex: 1 1 135px; min-width: 0; overflow-wrap: anywhere; }
+.collection-copy strong,.collection-copy small { display: block; }
+.collection-copy small,.collection-row time,small.collection-contact { color: var(--muted); }
+.collection-row time,.collection-row > strong,.collection-contact { white-space: nowrap; }
+a.collection-contact { display: inline-flex; align-items: center; text-decoration: none; }

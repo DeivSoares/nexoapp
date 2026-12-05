@@ -46,6 +46,7 @@ import { usernameToFirebaseEmail } from "./auth.js";
 import { getCompanyBusinessAccess } from "./membership.js";
 import { billingSnapshot, getBillingChanges } from "./billingReview.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
+import { CollectionQueue } from "./CollectionQueue.jsx";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
@@ -616,8 +617,9 @@ function BillingReview({ data, pending, onApprove }) {
 }
 
 function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, approvingBilling, onApproveBilling }) {
-  const [showReviews, setShowReviews] = useState(false);
-  const isReviewView = canEdit && showReviews;
+  const [financeView, setFinanceView] = useState("entries");
+  const isReviewView = canEdit && financeView === "reviews";
+  const isCollectionsView = financeView === "collections";
   const [draftPlan, setDraftPlan] = useState(() => ({
     savingPercent: data.financePlan?.savingPercent ?? 0,
     savingFixed: data.financePlan?.savingFixed ?? 0,
@@ -644,16 +646,20 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
   return (
     <>
       <PageHeading title="Financeiro"
-        description={isReviewView ? "Confira as mudanças nos contratos antes de atualizar as cobranças." : "Acompanhe receitas, despesas e valores a receber."}
-        action={canEdit && <div className="row-actions finance-heading-actions">
-          {!isReviewView && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo lançamento</button>}
-          <button className="button button-secondary" type="button" aria-controls="finance-view" onClick={() => setShowReviews((current) => !current)}>
-            {isReviewView ? "Lançamentos" : "Revisões"}
+        description={isCollectionsView ? "Veja quem vence hoje e quem está em atraso." : isReviewView ? "Confira as mudanças nos contratos antes de atualizar as cobranças." : "Acompanhe receitas, despesas e valores a receber."}
+        action={<div className="row-actions finance-heading-actions">
+          {canEdit && !isReviewView && !isCollectionsView && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo lançamento</button>}
+          <button className="button button-secondary" type="button" aria-controls="finance-view" onClick={() => setFinanceView(isCollectionsView ? "entries" : "collections")}>
+            {isCollectionsView ? "Lançamentos" : "Fila de cobrança"}
           </button>
+          {canEdit && !isCollectionsView && <button className="button button-secondary" type="button" aria-controls="finance-view" onClick={() => setFinanceView(isReviewView ? "entries" : "reviews")}>
+            {isReviewView ? "Lançamentos" : "Revisões"}
+          </button>}
         </div>}
       />
       <div id="finance-view">
-        {isReviewView ? <BillingReview data={data} pending={approvingBilling} onApprove={onApproveBilling} /> : <>
+        {isCollectionsView ? <CollectionQueue transactions={data.transactions} clients={data.clients} canContact={canEdit} />
+          : isReviewView ? <BillingReview data={data} pending={approvingBilling} onApprove={onApproveBilling} /> : <>
       <section className="finance-summary">
         <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong></article>
         <article className="finance-card expense"><span>Despesas registradas</span><strong>{formatCurrency(expense)}</strong></article>
