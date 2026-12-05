@@ -1,3 +1,13 @@
+export function getCompanyBusinessAccess(membership) {
+  const active = membership?.active === true;
+  const admin = active && membership.canManageUsers === true;
+  return {
+    admin,
+    editOperations: active && (admin || membership.businessRole === "Operações"),
+    editFinance: active && (admin || membership.businessRole === "Financeiro"),
+  };
+}
+
 export function createCompanyMembership(companyId, role, name) {
   return {
     companyId,

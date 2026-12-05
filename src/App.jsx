@@ -4,6 +4,7 @@ import { firebaseAuth, firebaseConfigured } from "./firebase.js";
 import {
   createId,
   confirmClientRenewal,
+  approveBilling,
   createService,
   createTeamMemberAccount,
   deleteTransaction,
@@ -42,6 +43,8 @@ import {
 } from "./data.js";
 import { getUserProfile, validateProfilePhotoUrl } from "./profile.js";
 import { usernameToFirebaseEmail } from "./auth.js";
+import { getCompanyBusinessAccess } from "./membership.js";
+import { billingSnapshot, getBillingChanges } from "./billingReview.js";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
@@ -158,7 +161,7 @@ function ActivityList({ activity, transactions, limit = 4 }) {
   );
 }
 
-function ClientRows({ clients, onView, onEdit, onDelete, onConfirmRenewal }) {
+function ClientRows({ clients, onView, onEdit, onDelete, onConfirmRenewal, canEdit }) {
   if (!clients.length) return <tr><td colSpan="8" className="empty-state">Nenhum cliente encontrado.</td></tr>;
   return clients.map((client) => (
     <tr
@@ -187,14 +190,14 @@ function ClientRows({ clients, onView, onEdit, onDelete, onConfirmRenewal }) {
         <span key={contract.id}>{formatShortDate(contract.renewal)}</span>
       ))}</span></td>
       <td><Status value={client.status} /></td>
-      <td><div className="row-actions">
+      <td>{canEdit && <div className="row-actions">
         {getClientContracts(client).filter((contract) => Number(contract.monthly) > 0 && isRenewalDue(contract)).map((contract) => (
           <button className="row-action renewal-confirm" type="button" key={contract.id} onClick={() => onConfirmRenewal(client, contract.id)} aria-label={`Confirmar renovação de ${client.name} — ${contract.plan}`} title={`Confirmar renovação: ${contract.plan}`}>✓</button>
         ))}
         <button className="row-action" type="button" onClick={() => onEdit(client, "contract")} aria-label={`Adicionar serviço para ${client.name}`} title="Adicionar serviço">+</button>
         <button className="row-action" type="button" onClick={() => onEdit(client)} aria-label={`Editar ${client.name}`} title="Editar cliente">✎</button>
         <button className="row-action" type="button" onClick={() => onDelete(client)} aria-label={`Excluir ${client.name}`} title="Excluir cliente">×</button>
-      </div></td>
+      </div>}</td>
     </tr>
   ));
 }
@@ -476,7 +479,7 @@ function ProfileAvatar({ profile, className = "" }) {
   );
 }
 
-function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient }) {
+function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, canEdit }) {
   const monthIncome = getMonthlyIncome(data.transactions, getMonthKey());
   const financeAllocation = getFinanceAllocation(data.transactions, data.financePlan);
   const pending = getReceivableTotal(data.transactions);
@@ -507,7 +510,7 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient }) {
     <>
       <section className="welcome-panel">
         <div className="welcome-copy"><span>{dateLabel}</span><h1>{greeting}{userName ? `, ${userName}` : ""} 👋</h1><p>Acompanhe a saúde da sua operação em um só lugar.</p></div>
-        <button className="button" type="button" onClick={onNewClient}><span className="button-symbol">+</span> Novo cliente</button>
+        {canEdit && <button className="button" type="button" onClick={onNewClient}><span className="button-symbol">+</span> Novo cliente</button>}
       </section>
       <section className="metric-grid overview-metrics">
         <Metric title="Clientes ativos" value={data.clients.filter((client) => client.status === "ATIVO").length} icon="◎" note={`${data.clients.length} cadastrados`} />
@@ -541,7 +544,7 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient }) {
         <section className="panel table-panel">
           <div className="panel-heading"><div><h2>Clientes recentes</h2><p>Visão rápida dos contratos da operação</p></div><button className="text-link" type="button" onClick={() => onNavigate("clients")}>Ver todos <span aria-hidden="true">→</span></button></div>
           <DataTable columns={["CLIENTE", "SERVIÇO", "MENSALIDADE", "RENOVAÇÃO", "STATUS", ""]}>
-            {data.clients.slice(-4).reverse().map((client) => <tr key={client.id}><td><PersonCell person={client} subtitle={client.company} /></td><td><ClientServiceCell client={client} /></td><td>{formatCurrency(client.monthly)}</td><td>{formatShortDate(client.renewal)}</td><td><Status value={client.status} /></td><td><button className="row-action" type="button" onClick={() => onDeleteClient(client)} aria-label={`Excluir ${client.name}`}>×</button></td></tr>)}
+            {data.clients.slice(-4).reverse().map((client) => <tr key={client.id}><td><PersonCell person={client} subtitle={client.company} /></td><td><ClientServiceCell client={client} /></td><td>{formatCurrency(client.monthly)}</td><td>{formatShortDate(client.renewal)}</td><td><Status value={client.status} /></td><td>{canEdit && <button className="row-action" type="button" onClick={() => onDeleteClient(client)} aria-label={`Excluir ${client.name}`}>×</button>}</td></tr>)}
             {!data.clients.length && <tr><td colSpan="6" className="empty-state">Cadastre seu primeiro cliente para começar.</td></tr>}
           </DataTable>
         </section>
@@ -557,14 +560,14 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient }) {
   );
 }
 
-function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal }) {
+function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal, canEdit }) {
   const clients = data.clients.filter((client) => [client.name, client.company, client.email, client.whatsapp, client.discord, client.plan, client.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
   const activeMonthly = data.clients
     .filter((client) => client.status === "ATIVO" || String(client.status).startsWith("PRAZO "))
     .reduce((total, client) => total + Number(client.monthly), 0);
   return (
     <>
-      <PageHeading title="Clientes" description="Gerencie seus clientes, contratos e renovações." action={<button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo cliente</button>} />
+      <PageHeading title="Clientes" description="Gerencie seus clientes, contratos e renovações." action={canEdit && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo cliente</button>} />
       <section className="metric-grid">
         <Metric title="Total de clientes" value={data.clients.length} icon="◎" note="Contas cadastradas" />
         <Metric title="Clientes ativos" value={data.clients.filter((client) => client.status === "ATIVO").length} icon="✓" note="Com serviços em andamento" tone="green" />
@@ -573,13 +576,47 @@ function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmR
       </section>
       <section className="panel table-panel">
         <div className="panel-heading"><div><h2>Todos os clientes</h2><p>{clients.length} de {data.clients.length} registros</p></div></div>
-        <DataTable columns={["CLIENTE", "DISCORD", "SERVIÇO / CONTRATO", "MENSALIDADE", "ENTRADA", "RENOVAÇÃO", "STATUS", "AÇÕES"]}><ClientRows clients={clients} onView={onView} onEdit={onEdit} onDelete={onDelete} onConfirmRenewal={onConfirmRenewal} /></DataTable>
+        <DataTable columns={["CLIENTE", "DISCORD", "SERVIÇO / CONTRATO", "MENSALIDADE", "ENTRADA", "RENOVAÇÃO", "STATUS", "AÇÕES"]}><ClientRows clients={clients} canEdit={canEdit} onView={onView} onEdit={onEdit} onDelete={onDelete} onConfirmRenewal={onConfirmRenewal} /></DataTable>
       </section>
     </>
   );
 }
 
-function FinancePage({ data, search, onNew, onDelete, onSavePlan }) {
+function BillingReview({ data, pending, onApprove }) {
+  if (data.approvedRevision === null || data.billingRevision <= data.approvedRevision) {
+    return (
+      <section className="panel table-panel" aria-label="Revisão de cobranças">
+        <div className="panel-heading"><div><h2>Cobranças para revisão</h2><p>{data.approvedRevision === null ? "Os dados de revisão ainda não estão disponíveis." : "Nenhuma cobrança pendente de revisão."}</p></div></div>
+      </section>
+    );
+  }
+  let changes;
+  try {
+    changes = getBillingChanges(data.approvedClients, billingSnapshot(data.clients));
+  } catch (error) {
+    return <section className="panel"><div className="panel-heading"><p role="alert">{error.message}</p></div></section>;
+  }
+  const describe = (client) => {
+    if (!client) return "Nenhuma cobrança";
+    return client.contracts.map((contract) =>
+      `${contract.plan || "Contrato"}: mensal ${formatCurrency(contract.monthly)}, entrada ${formatCurrency(contract.entryAmount)}, renovação ${formatShortDate(contract.renewal)}, ${contract.status || "sem status"}${contract.revenueExclusions.length ? " (com cobranças excluídas)" : ""}`)
+      .join("; ") || "Nenhum contrato";
+  };
+  return <section className="panel table-panel" aria-label="Revisão de cobranças">
+    <div className="panel-heading">
+      <div><h2>Cobranças para revisão</h2><p>Confira o estado atual dos contratos antes de atualizar os lançamentos. Alterações operacionais são agrupadas nesta revisão.</p></div>
+      <button className="button button-primary" type="button" disabled={pending} onClick={() => onApprove(data.billingRevision)}>{pending ? "Aprovando..." : "Aprovar revisão"}</button>
+    </div>
+    <DataTable columns={["CLIENTE", "ANTES", "DEPOIS"]}>
+      {changes.map(({ id, before, after }) => <tr key={id}><td>{(after || before).name}</td><td>{describe(before)}</td><td>{describe(after)}</td></tr>)}
+      {!changes.length && <tr><td className="empty-state" colSpan={3}>Nenhuma mudança de cobrança nesta revisão.</td></tr>}
+    </DataTable>
+  </section>;
+}
+
+function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, approvingBilling, onApproveBilling }) {
+  const [showReviews, setShowReviews] = useState(false);
+  const isReviewView = canEdit && showReviews;
   const [draftPlan, setDraftPlan] = useState(() => ({
     savingPercent: data.financePlan?.savingPercent ?? 0,
     savingFixed: data.financePlan?.savingFixed ?? 0,
@@ -594,6 +631,7 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan }) {
 
   function submitPlan(event) {
     event.preventDefault();
+    if (!canEdit) return;
     onSavePlan({
       savingPercent: Number(draftPlan.savingPercent),
       savingFixed: Number(draftPlan.savingFixed),
@@ -604,7 +642,17 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan }) {
 
   return (
     <>
-      <PageHeading title="Financeiro" description="Acompanhe receitas, despesas e valores a receber." action={<button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo lançamento</button>} />
+      <PageHeading title="Financeiro"
+        description={isReviewView ? "Confira as mudanças nos contratos antes de atualizar as cobranças." : "Acompanhe receitas, despesas e valores a receber."}
+        action={canEdit && <div className="row-actions finance-heading-actions">
+          {!isReviewView && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo lançamento</button>}
+          <button className="button button-secondary" type="button" aria-controls="finance-view" onClick={() => setShowReviews((current) => !current)}>
+            {isReviewView ? "Lançamentos" : "Revisões"}
+          </button>
+        </div>}
+      />
+      <div id="finance-view">
+        {isReviewView ? <BillingReview data={data} pending={approvingBilling} onApprove={onApproveBilling} /> : <>
       <section className="finance-summary">
         <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong></article>
         <article className="finance-card expense"><span>Despesas registradas</span><strong>{formatCurrency(expense)}</strong></article>
@@ -619,7 +667,7 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan }) {
               <td><strong className="table-strong">{entry.description}</strong></td><td>{entry.category}</td><td>{formatShortDate(entry.date)}</td>
               <td><span className={entry.type === "income" ? "positive" : ""}>{entry.type === "income" ? "Receita" : "Despesa"}</span></td>
               <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
-              <td><Status value={entry.status} /></td><td><button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={`Excluir lançamento ${entry.description}`} title="Excluir lançamento">×</button></td>
+              <td><Status value={entry.status} /></td><td>{canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={`Excluir lançamento ${entry.description}`} title="Excluir lançamento">×</button>}</td>
             </tr>)}
             {!transactions.length && <tr><td colSpan="7" className="empty-state">{data.transactions.length ? "Nenhum lançamento encontrado." : "Adicione seu primeiro lançamento."}</td></tr>}
           </DataTable>
@@ -631,7 +679,7 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan }) {
             <article><span>Investir</span><strong>{formatCurrency(allocation.investing)}</strong></article>
           </div>
           <p className="allocation-note">Percentuais calculados sobre o saldo positivo da operação ({formatCurrency(allocation.operatingBalance)}). Valores fixos são somados ao cálculo.</p>
-          <form className="allocation-form" onSubmit={submitPlan}>
+          {canEdit && <form className="allocation-form" onSubmit={submitPlan}>
             <div className="allocation-fields">
               <div className="form-field"><label htmlFor="saving-percent">Guardar (%)</label><input id="saving-percent" name="savingPercent" type="number" min="0" max="100" step="0.01" value={draftPlan.savingPercent} onChange={(event) => setDraftPlan((current) => ({ ...current, savingPercent: event.target.value }))} /></div>
               <div className="form-field"><label htmlFor="saving-fixed">Valor fixo (R$)</label><input id="saving-fixed" name="savingFixed" type="number" min="0" step="0.01" value={draftPlan.savingFixed} onChange={(event) => setDraftPlan((current) => ({ ...current, savingFixed: event.target.value }))} /></div>
@@ -639,20 +687,22 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan }) {
               <div className="form-field"><label htmlFor="investing-fixed">Valor fixo (R$)</label><input id="investing-fixed" name="investingFixed" type="number" min="0" step="0.01" value={draftPlan.investingFixed} onChange={(event) => setDraftPlan((current) => ({ ...current, investingFixed: event.target.value }))} /></div>
             </div>
             <button className="button button-primary allocation-save" type="submit">Salvar separação</button>
-          </form>
+          </form>}
         </section>
       </section>
+        </>}
+      </div>
     </>
   );
 }
 
-function ServicesPage({ data, search, onNew, onEdit, onDelete, onToggle }) {
+function ServicesPage({ data, search, onNew, onEdit, onDelete, onToggle, canEdit }) {
   const services = data.services.filter((service) => [service.name, service.type, service.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
   const sites = data.services.filter((service) => service.type === "Site");
   const bots = data.services.filter((service) => service.type === "Bot");
   return (
     <>
-      <PageHeading title="Serviços" description="Acompanhe os serviços e projetos da sua operação." action={<button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo serviço</button>} />
+      <PageHeading title="Serviços" description="Acompanhe os serviços e projetos da sua operação." action={canEdit && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo serviço</button>} />
       <section className="service-grid">
         <article className="service-card"><div className="service-card-top"><div className="service-card-title"><span className="metric-icon">⌘</span><span><strong>Sites e aplicações</strong><small>Catálogo de serviços da empresa</small></span></div><span className="role-pill">{sites.length} serviços</span></div><p>Cadastre os serviços disponíveis para vincular aos clientes e seus valores.</p><div className="service-card-stats"><span><strong>{sites.filter((item) => item.status === "Ativo").length}</strong>Ativos</span><span><strong>{sites.filter((item) => item.status !== "Ativo").length}</strong>Em implantação</span></div></article>
         <article className="service-card"><div className="service-card-top"><div className="service-card-title"><span className="metric-icon orange">✳</span><span><strong>Bots e automações</strong><small>Catálogo de serviços da empresa</small></span></div><span className="role-pill">{bots.length} serviços</span></div><p>Cadastre bots e automações e selecione-os depois no cadastro do cliente.</p><div className="service-card-stats"><span><strong>{bots.filter((item) => item.status === "Ativo").length}</strong>Ativos</span><span><strong>{bots.filter((item) => item.status !== "Ativo").length}</strong>Em implantação</span></div></article>
@@ -662,11 +712,11 @@ function ServicesPage({ data, search, onNew, onEdit, onDelete, onToggle }) {
         <DataTable columns={["SERVIÇO", "TIPO", "MENSALIDADE", "VALOR FIXO", "STATUS", "AÇÕES"]}>
           {services.map((service) => <tr key={service.id}>
             <td><strong className="table-strong">{service.name}</strong></td><td>{service.type}</td><td>{formatCurrency(service.monthly)}</td><td>{formatCurrency(service.entryAmount)}</td>
-            <td><button className="status-button" type="button" onClick={() => onToggle(service)} aria-label={`Alterar status de ${service.name}`}><Status value={service.status} /></button></td>
-            <td><div className="row-actions">
+            <td>{canEdit ? <button className="status-button" type="button" onClick={() => onToggle(service)} aria-label={`Alterar status de ${service.name}`}><Status value={service.status} /></button> : <Status value={service.status} />}</td>
+            <td>{canEdit && <div className="row-actions">
               <button className="row-action" type="button" onClick={() => onEdit(service)} aria-label={`Editar ${service.name}`} title="Editar serviço">✎</button>
               <button className="row-action" type="button" onClick={() => onDelete(service)} aria-label={`Excluir ${service.name}`}>×</button>
-            </div></td>
+            </div>}</td>
           </tr>)}
           {!services.length && <tr><td colSpan="6" className="empty-state">{data.services.length ? "Nenhum serviço encontrado." : "Cadastre seu primeiro serviço."}</td></tr>}
         </DataTable>
@@ -866,7 +916,7 @@ function TeamPage({
         description={globalTeamMode ? "Gerencie nomes e funções sem acessar os dados comerciais das empresas." : "Organize as pessoas e os níveis de acesso da sua operação."}
         action={<div className="row-actions">
           {platformAdmin && <button className="button button-secondary" type="button" onClick={onToggleGlobalTeam}>{globalTeamMode ? "Equipe desta empresa" : "Todas as empresas"}</button>}
-          {!globalTeamMode && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Adicionar pessoa</button>}
+          {!globalTeamMode && (canManageUsers || platformAdmin) && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Adicionar pessoa</button>}
         </div>}
       />
       <section className="metric-grid">
@@ -878,11 +928,11 @@ function TeamPage({
       <section className="panel table-panel">
         <div className="panel-heading"><div><h2>{globalTeamMode ? "Usuários cadastrados" : "Membros da equipe"}</h2><p>{globalTeamMode ? "Login e senha de terceiros continuam sendo gerenciados no Firebase Console." : "Os acessos são organizados por função"}</p></div></div>
         <DataTable columns={globalTeamMode ? ["PESSOA", "USUÁRIO", "EMPRESA", "NÍVEL DE ACESSO", "STATUS", "AÇÕES"] : ["PESSOA", "USUÁRIO", "E-MAIL DE CONTATO", "NÍVEL DE ACESSO", "STATUS", "AÇÕES"]}>
-          {members.map((person) => <tr key={`${person.companyId || "local"}-${person.authUid || person.id}`}><td><PersonCell person={person} subtitle={person.role} tone={person.tone} /></td><td>{person.username ? `@${person.username}` : "—"}</td>{globalTeamMode ? <td>{person.companyId}</td> : <td>{person.email || "—"}</td>}<td><span className="role-pill">{person.role}</span></td><td><Status value={person.status} /></td><td><div className="row-actions">{globalTeamMode ? platformAdmin && person.status === "Ativo" && <button className="row-action" type="button" disabled={!person.profileIndexed} onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title={person.profileIndexed ? "Editar pessoa" : "Aguardando sincronização da equipe pelo administrador da empresa"}>✎</button> : <>{canManageUsers && person.authUid && <button className="row-action" type="button" onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title="Editar pessoa">✎</button>}<button className="row-action" type="button" onClick={() => onDelete(person)} aria-label={`Remover ${person.name}`}>×</button></>}</div></td></tr>)}
+          {members.map((person) => <tr key={`${person.companyId || "local"}-${person.authUid || person.id}`}><td><PersonCell person={person} subtitle={person.role} tone={person.tone} /></td><td>{person.username ? `@${person.username}` : "—"}</td>{globalTeamMode ? <td>{person.companyId}</td> : <td>{person.email || "—"}</td>}<td><span className="role-pill">{person.role}</span></td><td><Status value={person.status} /></td><td><div className="row-actions">{globalTeamMode ? platformAdmin && person.status === "Ativo" && <button className="row-action" type="button" disabled={!person.profileIndexed} onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title={person.profileIndexed ? "Editar pessoa" : "Aguardando sincronização da equipe pelo administrador da empresa"}>✎</button> : <>{canManageUsers && person.authUid && <button className="row-action" type="button" onClick={() => onEdit(person)} aria-label={`Editar ${person.name}`} title="Editar pessoa">✎</button>}{canManageUsers && <button className="row-action" type="button" onClick={() => onDelete(person)} aria-label={`Remover ${person.name}`}>×</button>}</>}</div></td></tr>)}
           {!members.length && <tr><td colSpan="6" className="empty-state">{globalTeamError || (globalTeamLoading ? "Carregando usuários..." : globalTeamMode ? "Nenhum usuário vinculado foi encontrado." : data.team.length ? "Nenhuma pessoa encontrada." : "Adicione o primeiro membro da equipe.")}</td></tr>}
         </DataTable>
       </section>
-      <p className="security-note">{globalTeamMode ? "A lista global reúne vínculos Firebase. Perfis antigos são indexados quando um administrador da empresa entra no app; até lá, a edição fica desabilitada. Senhas e login de terceiros não podem ser alterados pelo app no plano Spark." : "Administradores podem criar usuários. As outras funções ainda não restringem o acesso às telas do app."}</p>
+      <p className="security-note">{globalTeamMode ? "A lista global reúne vínculos Firebase. Perfis antigos são indexados quando um administrador da empresa entra no app; até lá, a edição fica desabilitada. Senhas e login de terceiros não podem ser alterados pelo app no plano Spark." : "Administradores gerenciam a equipe. O Firestore restringe as alterações de acordo com a função."}</p>
     </>
   );
 }
@@ -910,6 +960,10 @@ export default function App() {
   const [globalTeamLoading, setGlobalTeamLoading] = useState(false);
   const [globalTeamError, setGlobalTeamError] = useState("");
   const [toast, setToast] = useState("");
+  const businessAccess = getCompanyBusinessAccess(membership);
+  const canViewFinance = businessAccess.editFinance || (membership?.active === true && membership.businessRole === "Leitura");
+  const [approvingBilling, setApprovingBilling] = useState(false);
+  const visiblePage = !canViewFinance && ["overview", "finance"].includes(currentPage) ? "clients" : currentPage;
   const [storageError, setStorageError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -953,8 +1007,7 @@ export default function App() {
         if (active) setToast("Não foi possível verificar o acesso global. Confira as regras do Firestore.");
       }
       try {
-        await loadData(authenticatedUser.uid);
-        const { data: currentData } = await updateData(authenticatedUser.uid, syncClientRenewalStatuses);
+        const currentData = await loadData(authenticatedUser.uid);
         if (active) {
           setPlatformAdmin(platformAdminAccess);
           dataRef.current = currentData;
@@ -978,19 +1031,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || !data) return undefined;
+    if (!user || !dataRef.current || !businessAccess.editOperations) return undefined;
 
     function checkDueRenewals() {
       commit((current) => syncClientRenewalStatuses(current));
     }
 
+    checkDueRenewals();
     const interval = window.setInterval(checkDueRenewals, 60_000);
     window.addEventListener("focus", checkDueRenewals);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener("focus", checkDueRenewals);
     };
-  }, [user, data]);
+  }, [user, businessAccess.editOperations]);
 
   useEffect(() => {
     if (!user || !data) return undefined;
@@ -1052,13 +1106,11 @@ export default function App() {
     navigate("clients", true);
   }
 
-  function commit(update, message) {
+  function commit(update, message, mode = "operations") {
     const operation = writeQueueRef.current.then(async () => {
       if (!dataRef.current) throw new Error("Os dados ainda não foram carregados.");
-      const { data: next, changed } = await updateData(user.uid, update);
+      const { changed } = await updateData(user.uid, update, mode);
       if (!changed) return;
-      dataRef.current = next;
-      setData(next);
       if (message) setToast(message);
     });
     writeQueueRef.current = operation.catch((error) => {
@@ -1080,6 +1132,10 @@ export default function App() {
 
   async function handleSave(type, values, clientToUpdate = null, serviceToUpdate = null) {
     const normalizedName = values.name?.trim();
+    const maySave = type === "member" ? businessAccess.admin || platformAdmin
+      : type === "transaction" ? businessAccess.editFinance
+      : ["client", "contract", "service"].includes(type) && businessAccess.editOperations;
+    if (!maySave) throw new Error("Seu perfil não pode alterar estes dados.");
     if (type === "member") {
       const member = {
         id: createId("u"),
@@ -1121,7 +1177,7 @@ export default function App() {
       };
       if (serviceToUpdate) {
         await updateService(user.uid, serviceToUpdate.id, serviceChanges);
-        setToast(`Serviço ${normalizedName} atualizado. Clientes e financeiro sincronizados.`);
+        setToast(`Serviço ${normalizedName} atualizado. Clientes atualizados; cobranças aguardam revisão do Financeiro.`);
       } else {
         await createService(user.uid, { id: createId("s"), ...serviceChanges });
         setToast("Serviço cadastrado com sucesso.");
@@ -1214,12 +1270,16 @@ export default function App() {
       transaction: "Lançamento adicionado com sucesso.",
       service: "Serviço cadastrado com sucesso.",
       member: "Pessoa adicionada à equipe.",
-    })[type]);
+    })[type], type === "transaction" ? "finance" : "operations");
     setDialogType("");
     setEditingClient(null);
   }
 
   function deleteItem(collection, item, label) {
+    if (collection === "transactions") {
+      if (!businessAccess.editFinance) return;
+      if (item.clientId && !businessAccess.admin) return setToast("A remoção de cobranças vinculadas a clientes é reservada ao administrador.");
+    } else if (!businessAccess.editOperations) return;
     if (!window.confirm(label)) return;
     if (collection === "services") {
       deleteService(user.uid, item.id).then(() => {
@@ -1240,14 +1300,15 @@ export default function App() {
         next = addActivity(deleteTransaction(current, item.id), `${movement} removida: ${item.description} · ${formatCurrency(item.amount)}`, "orange");
       }
       return next;
-    }, collection === "transactions" ? "Lançamento removido." : "Registro removido.");
+    }, collection === "transactions" ? "Lançamento removido." : "Registro removido.", collection === "transactions" ? "finance" : "operations");
   }
 
   function handleConfirmRenewal(client, contractId) {
+    if (!businessAccess.editOperations) return;
     commit((current) => {
       const next = confirmClientRenewal(current, client.id, contractId);
       return next === current ? current : addActivity(next, `Renovação de ${client.name} confirmada`);
-    }, "Renovação confirmada. Cliente reativado e lançamento financeiro atualizado.");
+    }, "Renovação confirmada. Cliente reativado; cobrança pendente de revisão do Financeiro.");
   }
 
   async function deleteMember(member) {
@@ -1286,6 +1347,7 @@ export default function App() {
   }
 
   function toggleService(service) {
+    if (!businessAccess.editOperations) return;
     updateService(user.uid, service.id, { status: service.status === "Ativo" ? "Inativo" : "Ativo" })
       .then(() => setToast(`Serviço ${service.status === "Ativo" ? "desativado" : "ativado"}.`))
       .catch((error) => {
@@ -1295,6 +1357,7 @@ export default function App() {
   }
 
   function navigate(page, preserveSearch = false) {
+    if (!canViewFinance && ["overview", "finance"].includes(page)) page = "clients";
     if (page === currentPage && !pendingPageRef.current) {
       if (!preserveSearch) setSearchTerm("");
       setMenuOpen(false);
@@ -1498,6 +1561,20 @@ export default function App() {
   const profile = useMemo(() => getUserProfile(user, data, membership), [user, data, membership]);
   const viewingClient = data?.clients.find((client) => client.id === viewingClientId);
 
+  async function handleApproveBilling(revision) {
+    if (!businessAccess.editFinance || approvingBilling) return;
+    setApprovingBilling(true);
+    try {
+      await writeQueueRef.current;
+      const applied = await approveBilling(user.uid, revision);
+      setToast(applied ? "Revisão aprovada. Cobranças atualizadas." : "Esta revisão já foi aprovada.");
+    } catch (error) {
+      setToast(error.message || "Não foi possível aprovar a revisão.");
+    } finally {
+      setApprovingBilling(false);
+    }
+  }
+
   if (!authReady || !user) return <div className="auth-loading" role="status">Verificando acesso...</div>;
   if (storageError) {
     return <main className="page-content"><section className="panel storage-error" role="alert"><h1>Não foi possível acessar os dados do Firebase</h1><p>{storageError}</p><p>Confira se o Firestore está criado e se as regras foram publicadas no mesmo projeto Firebase configurado no app.</p></section></main>;
@@ -1519,10 +1596,10 @@ export default function App() {
         </button>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="primary-nav" aria-label="Navegação principal">
-          <button className={`nav-item${currentPage === "overview" ? " is-active" : ""}`} type="button" data-page="overview" aria-current={currentPage === "overview" ? "page" : undefined} onClick={() => navigate("overview")}><span className="nav-icon" aria-hidden="true">⌂</span><span>Visão geral</span></button>
+          {canViewFinance && <button className={`nav-item${currentPage === "overview" ? " is-active" : ""}`} type="button" data-page="overview" aria-current={currentPage === "overview" ? "page" : undefined} onClick={() => navigate("overview")}><span className="nav-icon" aria-hidden="true">⌂</span><span>Visão geral</span></button>}
           <div className="nav-section-label">GESTÃO</div>
           <button className={`nav-item${currentPage === "clients" ? " is-active" : ""}`} type="button" data-page="clients" aria-current={currentPage === "clients" ? "page" : undefined} onClick={() => navigate("clients")}><span className="nav-icon" aria-hidden="true">◎</span><span>Clientes</span><span className="nav-count">{data.clients.length}</span></button>
-          <button className={`nav-item${currentPage === "finance" ? " is-active" : ""}`} type="button" data-page="finance" aria-current={currentPage === "finance" ? "page" : undefined} onClick={() => navigate("finance")}><span className="nav-icon" aria-hidden="true">R$</span><span>Financeiro</span></button>
+          {canViewFinance && <button className={`nav-item${currentPage === "finance" ? " is-active" : ""}`} type="button" data-page="finance" aria-current={currentPage === "finance" ? "page" : undefined} onClick={() => navigate("finance")}><span className="nav-icon" aria-hidden="true">R$</span><span>Financeiro</span></button>}
           <button className={`nav-item${currentPage === "services" ? " is-active" : ""}`} type="button" data-page="services" aria-current={currentPage === "services" ? "page" : undefined} onClick={() => navigate("services")}><span className="nav-icon" aria-hidden="true">⌘</span><span>Serviços</span></button>
           <button className={`nav-item${currentPage === "team" ? " is-active" : ""}`} type="button" data-page="team" aria-current={currentPage === "team" ? "page" : undefined} onClick={() => navigate("team")}><span className="nav-icon" aria-hidden="true">♙</span><span>Equipe</span></button>
         </nav>
@@ -1549,13 +1626,13 @@ export default function App() {
           </div>
         </header>
         <main className={`page-content${pageTransition ? ` ${pageTransition}` : ""}`} id="page-content" tabIndex="-1">
-          {currentPage === "overview" && <Overview data={data} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
-          {currentPage === "clients" && <ClientsPage {...common} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} />}
-          {currentPage === "finance" && <FinancePage {...common} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
+          {visiblePage === "overview" && canViewFinance && <Overview data={{ ...data, activity: [...data.financeActivity || [], ...data.activity].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }} canEdit={businessAccess.editOperations} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
+          {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} />}
+          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} approvingBilling={approvingBilling} onApproveBilling={handleApproveBilling} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
             const allocation = getFinanceAllocation(current.transactions, financePlan);
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
-          }, "Separação para guardar e investir salva.")} />}
-          {currentPage === "services" && <ServicesPage {...common} onNew={() => { setEditingService(null); setDialogType("service"); }} onEdit={(service) => { setEditingService(service); setDialogType("service"); }} onDelete={(service) => deleteItem("services", service, `Excluir o serviço "${service.name}"?`)} onToggle={toggleService} />}
+          }, "Separação para guardar e investir salva.", "finance")} />}
+          {currentPage === "services" && <ServicesPage {...common} canEdit={businessAccess.editOperations} onNew={() => { setEditingService(null); setDialogType("service"); }} onEdit={(service) => { setEditingService(service); setDialogType("service"); }} onDelete={(service) => deleteItem("services", service, `Excluir o serviço "${service.name}"?`)} onToggle={toggleService} />}
           {currentPage === "team" && <TeamPage
             {...common}
             onNew={() => setDialogType("member")}

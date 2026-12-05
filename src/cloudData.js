@@ -1,6 +1,7 @@
-import { collection, deleteDoc, doc, getDoc, getDocs, getFirestore, onSnapshot, query, runTransaction, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, getFirestore, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { firebaseApp } from "./firebase.js";
-import { createCompanyMembership, resolveTeamCompanyId } from "./membership.js";
+import { createCompanyMembership, getCompanyBusinessAccess, resolveTeamCompanyId } from "./membership.js";
+import { billingSnapshot, reconcileApprovedBilling } from "./billingReview.js";
 
 const MEMBERSHIPS_COLLECTION = "companyMemberships";
 const PLATFORM_ADMINS_COLLECTION = "platformAdmins";
@@ -26,6 +27,47 @@ function getCompanyId(membership) {
 
 function getCompanyDocument(database, companyId) {
   return doc(database, COMPANIES_COLLECTION, companyId, "data", "main");
+}
+
+function getLedgerDocument(database, companyId) {
+  return doc(database, COMPANIES_COLLECTION, companyId, "finance", "main");
+}
+
+function normalizeForComparison(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(normalizeForComparison);
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, normalizeForComparison(value[key])]));
+}
+
+function sharedData(next, prior = null) {
+  const clients = next.clients;
+  const changed = prior && JSON.stringify(normalizeForComparison(clients))
+    !== JSON.stringify(normalizeForComparison(prior.clients));
+  return {
+    schemaVersion: 2,
+    billingRevision: (prior?.billingRevision ?? 0) + (changed ? 1 : 0),
+    clients,
+    services: next.services,
+    team: next.team,
+    activity: next.activity,
+  };
+}
+
+function sharedView(data, validateData) {
+  if (data.schemaVersion !== 2) throw new Error("Peça ao administrador para concluir a migração financeira.");
+  return validateData({ ...data, transactions: [] });
+}
+
+function withLedger(shared, ledger) {
+  return {
+    ...shared,
+    transactions: ledger?.transactions || [],
+    financePlan: ledger?.financePlan,
+    financeActivity: ledger?.activity || [],
+    approvedRevision: ledger?.approvedRevision ?? null,
+    approvedClients: ledger?.approvedClients || [],
+  };
 }
 
 function getCompanyServicesCollection(database, companyId) {
@@ -82,7 +124,7 @@ async function syncLegacyTeamDirectory(uid, validateData) {
   ]);
   if (!companySnapshot.exists()) return;
   const indexedUids = new Set(teamSnapshot.docs.map((snapshot) => snapshot.id));
-  const initialMembers = validateData(companySnapshot.data()).team.filter((member) =>
+  const initialMembers = sharedView(companySnapshot.data(), validateData).team.filter((member) =>
     typeof member.authUid === "string" && member.authUid && !indexedUids.has(member.authUid));
   if (!initialMembers.length) return;
 
@@ -94,7 +136,7 @@ async function syncLegacyTeamDirectory(uid, validateData) {
       || getCompanyId(managerMembership) !== companyId) return;
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) return;
-    const currentMembers = validateData(companySnapshot.data()).team.filter((member) =>
+    const currentMembers = sharedView(companySnapshot.data(), validateData).team.filter((member) =>
       typeof member.authUid === "string" && member.authUid && !indexedUids.has(member.authUid));
     const legacyMembers = currentMembers.filter((member) =>
       initialMembers.some((initialMember) => initialMember.authUid === member.authUid));
@@ -133,44 +175,51 @@ export async function loadCloudData(uid, loadFallback, afterMigration, validateD
       throw new Error("Esta conta ainda não está vinculada a uma empresa. Peça ao administrador para criar o vínculo em companyMemberships no Firestore.");
     }
 
-    const companyDocument = getCompanyDocument(database, getCompanyId(membershipSnapshot.data()));
+    const membership = membershipSnapshot.data();
+    if (membership.active !== true) throw new Error("Seu vínculo com a empresa está inativo.");
+    const companyId = getCompanyId(membership);
+    const companyDocument = getCompanyDocument(database, companyId);
     const companySnapshot = await transaction.get(companyDocument);
-    if (companySnapshot.exists()) {
-      const data = validateData(companySnapshot.data());
-      if (data.services.length) {
-        const servicesCollection = getCompanyServicesCollection(database, getCompanyId(membershipSnapshot.data()));
-        const services = data.services.map((service) => {
-          const serviceId = typeof service.id === "string" && service.id
-            ? service.id
-            : `service-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
-          return { ...service, id: serviceId };
-        });
-        const uniqueServices = [...new Map(services.map((service) => [service.id, service])).values()];
-        const serviceDocuments = uniqueServices.map((service) => doc(servicesCollection, service.id));
-        const serviceSnapshots = await Promise.all(serviceDocuments.map((serviceDocument) =>
-          transaction.get(serviceDocument)));
-        uniqueServices.forEach((service, index) => {
-          if (!serviceSnapshots[index].exists()) transaction.set(serviceDocuments[index], service);
-        });
-        const migratedData = { ...data, services: [] };
-        transaction.set(companyDocument, migratedData);
-        return migratedData;
-      }
-      return data;
+    if (companySnapshot.exists() && companySnapshot.data().schemaVersion === 2) {
+      return sharedView(companySnapshot.data(), validateData);
+    }
+    if (membership.canManageUsers !== true) {
+      throw new Error("Peça a um administrador da empresa para inicializar ou migrar os dados do Ascend.");
     }
 
-    const legacySnapshot = await transaction.get(legacyDocument);
-    const initialData = legacySnapshot.exists()
-      ? validateData(legacySnapshot.data())
-      : loadFallback();
-    const { services = [], ...companyData } = initialData;
-    transaction.set(companyDocument, { ...companyData, services: [] });
-    for (const service of services) {
-      const serviceId = typeof service.id === "string" && service.id ? service.id : `service-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
-      transaction.set(doc(getCompanyServicesCollection(database, getCompanyId(membershipSnapshot.data())), serviceId), { ...service, id: serviceId });
+    const ledgerDocument = getLedgerDocument(database, companyId);
+    const ledgerSnapshot = await transaction.get(ledgerDocument);
+    if (ledgerSnapshot.exists()) throw new Error("Migração interrompida: já existe um financeiro para a empresa.");
+    const legacySnapshot = companySnapshot.exists() ? companySnapshot : await transaction.get(legacyDocument);
+    const legacy = legacySnapshot.exists() ? validateData(legacySnapshot.data()) : loadFallback();
+    const services = legacy.services.map((service) => ({
+      ...service,
+      id: typeof service.id === "string" && service.id
+        ? service.id : `service-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
+    }));
+    const refs = [...new Map(services.map((service) => [service.id, service])).values()].map((service) => ({
+      service,
+      ref: doc(getCompanyServicesCollection(database, companyId), service.id),
+    }));
+    const existing = await Promise.all(refs.map(({ ref }) => transaction.get(ref)));
+    const shared = sharedData({ ...legacy, activity: [], services: [] });
+    if (companySnapshot.exists()) {
+      transaction.set(doc(database, COMPANIES_COLLECTION, companyId, "finance", "legacyBackup"), companySnapshot.data());
+    } else {
+      createdCompanyData = true;
     }
-    createdCompanyData = true;
-    return initialData;
+    transaction.set(companyDocument, shared);
+    transaction.set(ledgerDocument, {
+      transactions: legacy.transactions,
+      financePlan: legacy.financePlan || {},
+      activity: legacy.activity,
+      approvedRevision: 0,
+      approvedClients: billingSnapshot(legacy.clients),
+    });
+    refs.forEach(({ service, ref }, index) => {
+      if (!existing[index].exists()) transaction.set(ref, service);
+    });
+    return sharedView(shared, validateData);
   });
 
   if (createdCompanyData) afterMigration(uid);
@@ -290,11 +339,11 @@ export async function updateCloudService(uid, serviceId, changes, updateClients,
     if (!serviceSnapshot.exists()) throw new Error("O serviço não foi encontrado no Firestore.");
     if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
 
-    const currentData = validateData(companySnapshot.data());
+    const currentData = sharedView(companySnapshot.data(), validateData);
     const currentService = { ...serviceSnapshot.data(), id: serviceSnapshot.id };
     const nextData = updateClients(currentData, currentService, changes);
     transaction.update(serviceDocument, changes);
-    if (nextData !== currentData) transaction.set(companyDocument, nextData);
+    if (nextData !== currentData) transaction.set(companyDocument, sharedData(nextData, currentData));
   });
 }
 
@@ -306,7 +355,7 @@ export async function deleteCloudService(uid, serviceId) {
   await deleteDoc(doc(getCompanyServicesCollection(database, getCompanyId(membershipSnapshot.data())), serviceId));
 }
 
-export async function updateCloudData(uid, update, validateData) {
+export async function updateCloudData(uid, update, validateData, mode = "operations") {
   if (!uid) throw new Error("Não há uma sessão autenticada para salvar os dados.");
   const database = getDatabase();
   const membershipDocument = doc(database, MEMBERSHIPS_COLLECTION, uid);
@@ -320,11 +369,60 @@ export async function updateCloudData(uid, update, validateData) {
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) throw new Error("Os dados da empresa ainda não foram inicializados no Firestore.");
 
-    const current = validateData(companySnapshot.data());
-    const next = update(current);
-    if (next === current) return { data: current, changed: false };
-    transaction.set(companyDocument, next);
-    return { data: next, changed: true };
+    const shared = sharedView(companySnapshot.data(), validateData);
+    if (mode === "finance") {
+      const companyId = getCompanyId(membershipSnapshot.data());
+      const ledgerDocument = getLedgerDocument(database, companyId);
+      const ledgerSnapshot = await transaction.get(ledgerDocument);
+      if (!ledgerSnapshot.exists()) throw new Error("O financeiro ainda não foi inicializado.");
+      const ledger = ledgerSnapshot.data();
+      const current = { ...withLedger(shared, ledger), activity: ledger.activity };
+      const next = update(current);
+      if (next === current) return { changed: false };
+      if (next.clients !== current.clients) {
+        if (membershipSnapshot.data().canManageUsers !== true) {
+          throw new Error("Somente administradores podem remover cobranças vinculadas a contratos.");
+        }
+        transaction.set(companyDocument, sharedData({ ...shared, clients: next.clients }, shared));
+      }
+      transaction.update(ledgerDocument, {
+        transactions: next.transactions,
+        financePlan: next.financePlan || {},
+        activity: next.activity,
+      });
+      return { changed: true };
+    }
+    const next = update(shared);
+    if (next === shared) return { changed: false };
+    transaction.set(companyDocument, sharedData(next, shared));
+    return { changed: true };
+  });
+}
+
+export async function approveCloudBilling(uid, revision, validateData) {
+  if (!uid || !Number.isSafeInteger(revision) || revision < 0) throw new Error("Revisão inválida.");
+  const database = getDatabase();
+  return runTransaction(database, async (transaction) => {
+    const membership = await transaction.get(doc(database, MEMBERSHIPS_COLLECTION, uid));
+    if (!membership.exists() || membership.data().active !== true) throw new Error("Vínculo inativo.");
+    const companyId = getCompanyId(membership.data());
+    const company = await transaction.get(getCompanyDocument(database, companyId));
+    const ledgerRef = getLedgerDocument(database, companyId);
+    const ledger = await transaction.get(ledgerRef);
+    if (!company.exists() || !ledger.exists()) throw new Error("O financeiro ainda não foi inicializado.");
+    const current = sharedView(company.data(), validateData);
+    const previous = ledger.data();
+    if (current.billingRevision !== revision) throw new Error("Os dados mudaram. Confira a nova revisão antes de aprovar.");
+    if (revision <= previous.approvedRevision) return false;
+    const approved = reconcileApprovedBilling(previous, current.clients);
+    transaction.update(ledgerRef, {
+      transactions: approved.transactions,
+      approvedClients: approved.approvedClients,
+      approvedRevision: revision,
+      approvedBy: uid,
+      approvedAt: serverTimestamp(),
+    });
+    return true;
   });
 }
 
@@ -381,10 +479,10 @@ export async function createCloudTeamMember(currentUid, username, password, memb
       const companySnapshot = await transaction.get(companyDocument);
       if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram inicializados.");
 
-      const current = validateData(companySnapshot.data());
+      const current = sharedView(companySnapshot.data(), validateData);
       const next = update(current, { ...member, authUid: newUid });
       transaction.set(newMembership, newMembershipData);
-      transaction.set(companyDocument, next);
+      transaction.set(companyDocument, sharedData(next, current));
       transaction.set(
         doc(getCompanyTeamCollection(database, companyId), newUid),
         { ...member, authUid: newUid },
@@ -448,7 +546,7 @@ export async function deleteCloudTeamMember(currentUid, member, update, validate
     }
     if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
 
-    const current = validateData(companySnapshot.data());
+    const current = sharedView(companySnapshot.data(), validateData);
     const containsMember = current.team.some((person) =>
       person.authUid === memberUid || person.id === member.id);
     if (!teamMemberSnapshot.exists() && !containsMember) {
@@ -466,7 +564,7 @@ export async function deleteCloudTeamMember(currentUid, member, update, validate
         person.authUid !== memberUid && person.id !== member.id && (!directoryId || person.id !== directoryId)),
     };
 
-    transaction.set(companyDocument, next);
+    transaction.set(companyDocument, sharedData(next, current));
     if (teamMemberSnapshot.exists()) transaction.delete(teamMemberDocument);
     if (removeMembership) transaction.delete(memberMembership);
     return { data: next, membershipRemoved: Boolean(removeMembership) };
@@ -509,7 +607,7 @@ export async function updateCloudTeamMember(currentUid, memberUid, changes, fall
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
 
-    const currentData = validateData(companySnapshot.data());
+    const currentData = sharedView(companySnapshot.data(), validateData);
     const legacyMemberIndex = currentData.team.findIndex((person) => person.authUid === memberUid);
     const currentMember = memberDocumentSnapshot.exists()
       ? { ...memberDocumentSnapshot.data(), authUid: memberUid }
@@ -572,7 +670,7 @@ export async function updateCloudOwnAccount(uid, changes, fallbackMember, valida
     const companySnapshot = await transaction.get(companyDocument);
     if (!companySnapshot.exists()) throw new Error("Os dados compartilhados da empresa não foram encontrados.");
 
-    const currentData = validateData(companySnapshot.data());
+    const currentData = sharedView(companySnapshot.data(), validateData);
     const legacyMember = currentData.team.find((person) => person.authUid === uid);
     const currentMember = memberDocumentSnapshot.exists()
       ? { ...memberDocumentSnapshot.data(), authUid: uid }
@@ -638,10 +736,15 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
   let unsubscribeCompany = () => {};
   let unsubscribeServices = () => {};
   let unsubscribeTeam = () => {};
+  let unsubscribeLedger = () => {};
+  let ledger = null;
+  let listeningLedger = false;
+  let generation = 0;
   let active = true;
   let companyData = null;
   let companyServices = null;
   let companyTeam = null;
+  let accountMembership = null;
 
   function publishData() {
     if (!companyData || companyServices === null || companyTeam === null) return;
@@ -655,18 +758,51 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
         team.push(member);
       }
     }
-    onData(validateData({ ...companyData, team, services: companyServices }));
+    const directoryRole = companyTeam.find((member) => member.authUid === uid)?.role;
+    const resolvedMembership = { ...accountMembership, businessRole: directoryRole };
+    onMembership(resolvedMembership);
+    const mayRead = getCompanyBusinessAccess(resolvedMembership).editFinance
+      || resolvedMembership.businessRole === "Leitura";
+    if (mayRead && !listeningLedger) {
+      listeningLedger = true;
+      const token = generation;
+      unsubscribeLedger = onSnapshot(getLedgerDocument(database, getCompanyId(resolvedMembership)), (snapshot) => {
+        if (!active || !listeningLedger || token !== generation) return;
+        ledger = snapshot.exists() ? snapshot.data() : null;
+        publishData();
+      }, (error) => {
+        if (!active || !listeningLedger || token !== generation) return;
+        ledger = null;
+        publishData();
+        onError(error);
+      });
+    } else if (!mayRead && listeningLedger) {
+      generation += 1;
+      unsubscribeLedger();
+      listeningLedger = false;
+      ledger = null;
+    }
+    onData(withLedger(validateData({ ...companyData, team, services: companyServices }), mayRead ? ledger : null));
   }
 
   const unsubscribeMembership = onSnapshot(membershipDocument, (membershipSnapshot) => {
     if (!active) return;
-    if (!membershipSnapshot.exists()) {
-      const error = new Error("O vínculo desta conta com a empresa foi removido.");
+    if (!membershipSnapshot.exists() || membershipSnapshot.data().active !== true) {
+      unsubscribeCompany();
+      unsubscribeServices();
+      unsubscribeTeam();
+      unsubscribeLedger();
+      generation += 1;
+      listeningLedger = false;
+      ledger = null;
+      onMembership(null);
+      const error = new Error("O vínculo desta conta com a empresa foi removido ou está inativo.");
       error.code = "membership/not-found";
       onError(error);
       return;
     }
-    onMembership(membershipSnapshot.data());
+    accountMembership = membershipSnapshot.data();
+    onMembership(accountMembership);
     let companyDocument;
     try {
       companyDocument = getCompanyDocument(database, getCompanyId(membershipSnapshot.data()));
@@ -678,6 +814,10 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
     unsubscribeCompany();
     unsubscribeServices();
     unsubscribeTeam();
+    unsubscribeLedger();
+    generation += 1;
+    listeningLedger = false;
+    ledger = null;
     companyData = null;
     companyServices = null;
     companyTeam = null;
@@ -688,7 +828,7 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
         return;
       }
       try {
-        companyData = validateData(companySnapshot.data());
+        companyData = sharedView(companySnapshot.data(), validateData);
         if (companyServices === null && companyData.services.length) companyServices = companyData.services;
         publishData();
       } catch (error) {
@@ -718,5 +858,6 @@ export function subscribeCloudData(uid, onData, onError, validateData, onMembers
     unsubscribeCompany();
     unsubscribeServices();
     unsubscribeTeam();
+    unsubscribeLedger();
   };
 }

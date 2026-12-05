@@ -17,6 +17,11 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/companyMemberships/$(request.auth.uid)).data.canManageUsers == true;
     }
 
+    function companyRole(companyId) {
+      let p = /databases/$(database)/documents/companies/$(companyId)/team/$(request.auth.uid);
+      return exists(p) ? get(p).data.get('role', '') : '';
+    }
+
     function isPlatformAdmin() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/platformAdmins/$(request.auth.uid))
@@ -45,7 +50,7 @@ service cloud.firestore {
         && (request.resource.data.username == ''
           || request.resource.data.username.matches('^[a-z0-9][a-z0-9._-]{2,63}$'))
         && request.resource.data.email is string
-        && request.resource.data.role is string
+        && request.resource.data.role in ['Administrador', 'Financeiro', 'Operações', 'Leitura', 'Membro']
         && request.resource.data.initials is string
         && request.resource.data.tone is string
         && request.resource.data.status is string
@@ -99,19 +104,90 @@ service cloud.firestore {
       allow read: if isSignedIn() && request.auth.uid == userId;
     }
 
+    function companyDataPath(companyId) {
+      return /databases/$(database)/documents/companies/$(companyId)/data/main;
+    }
+
+    function canEditFinance(companyId) {
+      return belongsToCompany(companyId)
+        && (managesCompanyUsers(companyId) || companyRole(companyId) == 'Financeiro');
+    }
+
+    function canReadFinance(companyId) {
+      return canEditFinance(companyId)
+        || (belongsToCompany(companyId) && companyRole(companyId) == 'Leitura');
+    }
+
+    function validSharedData(data) {
+      return data.keys().hasOnly(['schemaVersion', 'billingRevision', 'clients', 'services', 'team', 'activity'])
+        && data.keys().hasAll(['schemaVersion', 'billingRevision', 'clients', 'services', 'team', 'activity'])
+        && data.schemaVersion == 2
+        && data.billingRevision is int && data.billingRevision >= 0
+        && data.clients is list && data.services is list && data.team is list && data.activity is list;
+    }
+
+    function validLedger(data) {
+      return data.keys().hasOnly(['transactions', 'financePlan', 'activity', 'approvedRevision',
+        'approvedClients', 'approvedBy', 'approvedAt'])
+        && data.keys().hasAll(['transactions', 'financePlan', 'activity', 'approvedRevision', 'approvedClients'])
+        && data.transactions is list && data.financePlan is map && data.activity is list
+        && data.approvedClients is list && data.approvedRevision is int && data.approvedRevision >= 0;
+    }
+
+    match /companies/{companyId}/finance/main {
+      allow get: if canReadFinance(companyId);
+      allow create: if managesCompanyUsers(companyId)
+        && validLedger(request.resource.data)
+        && request.resource.data.approvedRevision == 0
+        && getAfter(companyDataPath(companyId)).data.schemaVersion == 2;
+      allow update: if canEditFinance(companyId) && validLedger(request.resource.data)
+        && ((!request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['approvedRevision', 'approvedClients', 'approvedBy', 'approvedAt']))
+          || (request.resource.data.approvedRevision > resource.data.approvedRevision
+            && request.resource.data.approvedRevision == getAfter(companyDataPath(companyId)).data.billingRevision
+            && request.resource.data.approvedBy == request.auth.uid
+            && request.resource.data.approvedAt == request.time));
+    }
+
+    match /companies/{companyId}/finance/legacyBackup {
+      allow get: if managesCompanyUsers(companyId);
+      allow create: if managesCompanyUsers(companyId)
+        && get(companyDataPath(companyId)).data.get('schemaVersion', 0) != 2
+        && request.resource.data == get(companyDataPath(companyId)).data
+        && getAfter(companyDataPath(companyId)).data.schemaVersion == 2;
+    }
+
     match /companies/{companyId}/data/{documentId} {
-      allow read: if belongsToCompany(companyId);
-      allow create, delete: if belongsToCompany(companyId);
-      allow update: if belongsToCompany(companyId)
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['team'])
-          || managesCompanyUsers(companyId));
+      allow get: if documentId == 'main' && belongsToCompany(companyId)
+        && (managesCompanyUsers(companyId) || validSharedData(resource.data));
+      allow create: if documentId == 'main' && managesCompanyUsers(companyId)
+        && validSharedData(request.resource.data)
+        && request.resource.data.billingRevision == 0
+        && existsAfter(/databases/$(database)/documents/companies/$(companyId)/finance/main);
+      allow update: if documentId == 'main' && belongsToCompany(companyId)
+        && validSharedData(request.resource.data)
+        && ((resource.data.get('schemaVersion', 0) != 2
+            && managesCompanyUsers(companyId)
+            && request.resource.data.billingRevision == 0
+            && existsAfter(/databases/$(database)/documents/companies/$(companyId)/finance/main)
+            && existsAfter(/databases/$(database)/documents/companies/$(companyId)/finance/legacyBackup))
+          || (validSharedData(resource.data)
+            && (managesCompanyUsers(companyId)
+              || (companyRole(companyId) == 'Operações'
+                && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['clients', 'activity', 'billingRevision'])))
+            && ((request.resource.data.clients == resource.data.clients
+                && request.resource.data.billingRevision == resource.data.billingRevision)
+              || (request.resource.data.clients != resource.data.clients
+                && request.resource.data.billingRevision == resource.data.billingRevision + 1))));
     }
 
     match /companies/{companyId}/team/{userId} {
       allow read: if belongsToCompany(companyId) || isPlatformAdmin();
       allow create: if validTeamMember(userId)
         && (isPlatformAdmin()
-          || (isSignedIn() && request.auth.uid == userId && belongsToCompany(companyId))
+          || (isSignedIn() && request.auth.uid == userId && belongsToCompany(companyId)
+            && request.resource.data.role in ['Leitura', 'Membro'])
           || managesCompanyUsers(companyId))
         && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.companyId == companyId
         && getAfter(/databases/$(database)/documents/companyMemberships/$(userId)).data.active == true;
@@ -136,11 +212,16 @@ service cloud.firestore {
     }
 
     match /companies/{companyId}/services/{serviceId} {
-      allow read, write: if belongsToCompany(companyId);
+      allow read: if belongsToCompany(companyId);
+      allow write: if belongsToCompany(companyId)
+        && (managesCompanyUsers(companyId) || companyRole(companyId) == 'Operações');
     }
 
     match /nexoUsers/{userId} {
-      allow read: if isSignedIn() && request.auth.uid == userId;
+      allow get: if isSignedIn() && request.auth.uid == userId
+        && exists(/databases/$(database)/documents/companyMemberships/$(userId))
+        && get(/databases/$(database)/documents/companyMemberships/$(userId)).data.active == true
+        && get(/databases/$(database)/documents/companyMemberships/$(userId)).data.canManageUsers == true;
       allow write: if false;
     }
   }

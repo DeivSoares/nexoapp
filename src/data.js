@@ -83,10 +83,15 @@ export async function updatePlatformAdminTeamMember(uid, companyId, memberUid, c
   }
 }
 
-export async function updateData(uid, update) {
+export async function approveBilling(uid, revision) {
+  const { approveCloudBilling } = await import("./cloudData.js");
+  return approveCloudBilling(uid, revision, validateData);
+}
+
+export async function updateData(uid, update, mode = "operations") {
   const { updateCloudData } = await import("./cloudData.js");
   try {
-    return await updateCloudData(uid, update, validateData);
+    return await updateCloudData(uid, update, validateData, mode);
   } catch (error) {
     throw getCloudDataError(error);
   }
