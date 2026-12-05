@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signOut, updateEmail, updatePassword } from "firebase/auth";
 import { firebaseAuth, firebaseConfigured } from "./firebase.js";
 import {
@@ -49,6 +49,7 @@ import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { CollectionQueue } from "./CollectionQueue.jsx";
 import ascendMark from "./assets/ascend-mark.svg";
 
+const DiscordReminderSettings = lazy(() => import("./DiscordReminderSettings.jsx").then(module => ({ default: module.DiscordReminderSettings })));
 const loginPath = `${import.meta.env.BASE_URL}login.html`;
 const themeStorageKey = "ascend-theme";
 const legacyThemeStorageKey = "nexo-theme";
@@ -357,7 +358,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
   );
 }
 
-function ClientDetailsDialog({ client, onClose }) {
+function ClientDetailsDialog({ client, onClose, reminderAccess }) {
   const dialogRef = useRef(null);
   const contracts = getClientContracts(client);
 
@@ -394,6 +395,7 @@ function ClientDetailsDialog({ client, onClose }) {
               <div><small>Discord</small><strong>{client.discord || "—"}</strong></div>
             </div>
           </section>
+          {reminderAccess && <Suspense fallback={<p>Carregando lembretes...</p>}><DiscordReminderSettings key={client.id} companyId={reminderAccess.companyId} clientId={client.id} userId={reminderAccess.userId} /></Suspense>}
           <section>
             <h3>Serviços e contratos</h3>
             <div className="client-contract-list">
@@ -1657,7 +1659,7 @@ export default function App() {
         <footer className="page-footer"><span>Ascend Gestão</span><span>Uma operação mais conectada.</span></footer>
       </div>
       {dialogType && <EntryDialog key={`${dialogType}-${editingClient?.id || editingService?.id || "new"}`} type={dialogType} services={data.services} client={dialogType === "client" || dialogType === "contract" ? editingClient : null} service={dialogType === "service" ? editingService : null} onClose={() => { setDialogType(""); setEditingClient(null); setEditingService(null); }} onSave={handleSave} platformAdmin={platformAdmin} currentCompanyId={membership?.companyId} />}
-      {viewingClient && <ClientDetailsDialog key={viewingClient.id} client={viewingClient} onClose={() => setViewingClientId(null)} />}
+      {viewingClient && <ClientDetailsDialog key={viewingClient.id} client={viewingClient} onClose={() => setViewingClientId(null)} reminderAccess={businessAccess.editFinance && membership?.companyId ? { companyId: membership.companyId, userId: user.uid } : null} />}
       {profileDialogOpen && <ProfilePhotoDialog photoUrl={profile.photoUrl} onClose={() => setProfileDialogOpen(false)} onSave={handleProfilePhotoSave} />}
       {editingMember && <MemberEditDialog key={editingMember.authUid} member={editingMember} onClose={() => setEditingMember(null)} onSave={handleTeamMemberSave} />}
       {accountDialogOpen && <AccountDialog profile={profile} canManageUsers={membership?.canManageUsers === true} onClose={() => setAccountDialogOpen(false)} onSave={handleAccountSave} onChangePassword={() => { setAccountDialogOpen(false); setPasswordDialogOpen(true); }} />}

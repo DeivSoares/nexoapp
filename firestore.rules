@@ -134,8 +134,33 @@ service cloud.firestore {
         && data.approvedClients is list && data.approvedRevision is int && data.approvedRevision >= 0;
     }
 
+
+    // Conta dedicada da ponte, provisionada somente no Console.
+    function signedDiscordWorkerFor(companyId) {
+      let p = /databases/$(database)/documents/discordReminderWorkers/$(request.auth.uid);
+      return exists(p) && get(p).data.active == true && get(p).data.companyId == companyId;
+    }
+
+    function discordWorkerFor(companyId) {
+      return isSignedIn() && signedDiscordWorkerFor(companyId);
+    }
+
+    match /companies/{companyId}/discordReminderContacts/{clientId} {
+      allow get: if canEditFinance(companyId) || discordWorkerFor(companyId);
+      allow create, update: if canEditFinance(companyId)
+        && clientId.matches('^[A-Za-z0-9_-]{1,100}$')
+        && request.resource.data.keys().hasAll(['discordUserId', 'enabled', 'recordedBy', 'recordedAt'])
+        && request.resource.data.keys().hasOnly(['discordUserId', 'enabled', 'recordedBy', 'recordedAt'])
+        && request.resource.data.discordUserId is string
+        && request.resource.data.discordUserId.matches('^[1-9][0-9]{16,19}$')
+        && request.resource.data.enabled == true
+        && request.resource.data.recordedBy == request.auth.uid
+        && request.resource.data.recordedAt == request.time;
+      allow delete: if canEditFinance(companyId);
+    }
+
     match /companies/{companyId}/finance/main {
-      allow get: if canReadFinance(companyId);
+      allow get: if canReadFinance(companyId) || discordWorkerFor(companyId);
       allow create: if managesCompanyUsers(companyId)
         && validLedger(request.resource.data)
         && request.resource.data.approvedRevision == 0

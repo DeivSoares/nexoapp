@@ -1,0 +1,15 @@
+# Lembretes Discord do Ascend
+
+A integração fica desativada por padrão no dvswebbot. No Ascend, Financeiro e administradores podem abrir a ficha do cliente, informar o ID numérico do Discord e registrar que o cliente autorizou mensagens privadas. Não é necessário comando do lado do cliente. Desativar remove a autorização.
+
+A ponte lê apenas o livro financeiro aprovado e autorizações da empresa configurada. Não compartilha o livro com o bot: a resposta contém só a chave do aviso, ID Discord de destino, data e tipo do lembrete. O bot confere novamente a autorização e se a cobrança continua na lista antes de enviar. São considerados lançamentos mensais em aberto, três dias antes e no dia, a partir das 09:00 de São Paulo. Não são publicados avisos em canais. O bot registra falhas no seu log local; a fila de WhatsApp do Ascend continua independente.
+
+## Montar um teste
+
+1. Use um projeto de testes ou o emulador. Para um teste real futuro, combine o envio com o dono da conta Discord de teste antes de ativar.
+2. Nas regras do projeto, a conta da ponte é uma conta Firebase Authentication dedicada, E-mail/senha, sem vínculo em `companyMemberships` nem papel administrativo. Um administrador cria no Console Firestore `discordReminderWorkers/{UID_DA_CONTA}` com `companyId` (ID da empresa, texto) e `active: true` (booleano). A regra só autoriza consultas individuais do livro e dos consentimentos para essa empresa, sem escrita.
+3. No Ascend, prepare um arquivo local `.env.reminders` contendo `ASCEND_BRIDGE_EMAIL`, `ASCEND_BRIDGE_PASSWORD`, `ASCEND_BRIDGE_COMPANY` e `ASCEND_BRIDGE_TOKEN` (segredo exclusivo aleatório de pelo menos 32 caracteres). É ignorado pelo Git. Rode `node --env-file=.env.local --env-file=.env.reminders discord-reminder-bridge.mjs`. Ele usa o projeto indicado em `.env.local`; confirme que é o ambiente de teste antes de iniciar. A ponte só escuta no loopback. Se ficarem em máquinas diferentes, use um proxy HTTPS existente e mantenha a porta interna privada.
+4. No bot, defina o mesmo `ASCEND_BRIDGE_TOKEN`. Aponte `ASCEND_REMINDER_URL` para a ponte e use `ASCEND_REMINDER_MODE=simulate` para ver apenas o log, sem DMs. Para um teste futuro de envio, use `ASCEND_REMINDER_MODE=send` **junto de** `ASCEND_REMINDER_TEST_USER=ID_DA_SUA_CONTA` e um lançamento mensal fictício do dia ou de daqui a três dias.
+5. Para uso real após validar, mantenha apenas uma instância ativa ou um diretório de estado compartilhado com criação atômica, e configure `ASCEND_REMINDER_STATE_DIR` num volume persistente. O bot reserva cada envio antes de chamar o Discord; envios cujo resultado ficou incerto não são repetidos automaticamente. A retirada da restrição de conta habilita somente usuários com autorização registrada.
+
+A integração não confirma pagamentos nem adiciona cobranças. Ela para de avisar quando o lançamento deixa de estar em aberto no livro financeiro. Se o ambiente ainda não oferece baixa manual, ela deve ser implementada antes de ativar avisos reais. Para desligar imediatamente, volte o modo para `off` e reinicie o bot ou desative a conta da ponte no Firestore.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { readFileSync } from "node:fs";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
 
 const projectId = "demo-nexo-permissions";
 const shared = { schemaVersion: 2, billingRevision: 0, clients: [], services: [], team: [], activity: [] };
@@ -71,4 +71,29 @@ test("migration replaces the shared legacy document and saves a restricted backu
   await assertSucceeds(batch.commit());
   await assertSucceeds(getDoc(doc(ops, "companies/legacy/data/main")));
   await assertFails(getDoc(doc(ops, "companies/legacy/finance/legacyBackup")));
+});
+
+test("discord bridge is read-only, bound to one company and requires authorized reminder contacts", async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, "discordReminderWorkers/bridge"), { companyId: "alpha", active: true });
+    await setDoc(doc(db, "companies/beta/finance/main"), ledger);
+  });
+  const bridge = env.authenticatedContext("bridge").firestore();
+  const finance = env.authenticatedContext("fin").firestore();
+  const ops = env.authenticatedContext("ops").firestore();
+  const pref = db => doc(db, "companies/alpha/discordReminderContacts/client-1");
+  const consent = { discordUserId:"123456789012345678", enabled:true, recordedBy:"fin", recordedAt:serverTimestamp() };
+  await assertFails(setDoc(pref(ops), {...consent, recordedBy:"ops"}));
+  await assertFails(setDoc(pref(finance), {...consent, enabled:false}));
+  await assertSucceeds(setDoc(pref(finance), consent));
+  await assertSucceeds(getDoc(pref(bridge)));
+  await assertFails(setDoc(pref(bridge), {...consent, recordedBy:"bridge"}));
+  await assertFails(getDoc(doc(bridge, "companies/alpha/data/main")));
+  await assertFails(getDoc(doc(bridge, "companies/beta/finance/main")));
+  await assertFails(getDoc(doc(bridge, "discordReminderWorkers/bridge")));
+  await assertSucceeds(getDoc(doc(bridge, "companies/alpha/finance/main")));
+  await assertFails(updateDoc(doc(bridge, "companies/alpha/finance/main"), { transactions: [] }));
+  await assertSucceeds(deleteDoc(pref(finance)));
+  assert.equal((await assertSucceeds(getDoc(pref(bridge)))).exists(), false);
 });

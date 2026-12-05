@@ -1,0 +1,64 @@
+import { createServer } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { initializeApp } from "firebase/app";
+import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from "firebase/auth";
+import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore } from "firebase/firestore";
+import { reminderCandidates, reminderForContact } from "./discord-reminder-model.mjs";
+
+const required = name => {
+  const value = process.env[name]?.trim();
+  if (!value) throw Error("Configure " + name);
+  return value;
+};
+const token = required("ASCEND_BRIDGE_TOKEN");
+if (token.length < 32) throw Error("Use um token exclusivo de pelo menos 32 caracteres.");
+const digest = value => createHash("sha256").update(value).digest();
+const expected = digest("Bearer " + token);
+const companyId = required("ASCEND_BRIDGE_COMPANY");
+if (!/^[\w-]{1,100}$/.test(companyId)) throw Error("Empresa inválida.");
+const port = Number(process.env.ASCEND_BRIDGE_PORT || 5288);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error("Porta inválida.");
+const projectId = required("VITE_FIREBASE_PROJECT_ID");
+const firebase = initializeApp({ apiKey: required("VITE_FIREBASE_API_KEY"), projectId });
+const auth = getAuth(firebase);
+const firestore = getFirestore(firebase);
+const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST;
+if (projectId.startsWith("demo-") || authHost || firestoreHost) {
+  const local = /^127\.0\.0\.1:\d+$/;
+  if (!projectId.startsWith("demo-") || !local.test(authHost || "") || !local.test(firestoreHost || "")) {
+    throw Error("O teste exige um projeto demo-* e os dois emuladores em 127.0.0.1.");
+  }
+  connectAuthEmulator(auth, "http://" + authHost, { disableWarnings: true });
+  connectFirestoreEmulator(firestore, "127.0.0.1", Number(firestoreHost.split(":")[1]));
+}
+await signInWithEmailAndPassword(auth, required("ASCEND_BRIDGE_EMAIL"), required("ASCEND_BRIDGE_PASSWORD"));
+const read = (...segments) => getDocFromServer(doc(firestore, "companies", companyId, ...segments));
+
+createServer(async (req, res) => {
+  const reply = (status, data) => {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(data));
+  };
+  if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
+  const path = req.url || "";
+  if (req.method !== "GET" || !/^\/discord-reminders(?:\/[a-f0-9]{64})?$/.test(path)) return reply(404, {});
+  try {
+    const ledger = await read("finance", "main");
+    if (!ledger.exists()) return reply(503, {});
+    const all = reminderCandidates(ledger.data().transactions ?? [], companyId);
+    const key = path.split("/")[2];
+    const candidates = key ? all.filter(item => item.key === key) : all;
+    const byContact = new Map();
+    for (const item of candidates) {
+      if (!byContact.has(item.contactId)) {
+        byContact.set(item.contactId, read("discordReminderContacts", item.contactId).then(s => s.data()));
+      }
+    }
+    const reminders = (await Promise.all(candidates.map(async item => reminderForContact(item, await byContact.get(item.contactId))))).filter(Boolean);
+    return key ? (reminders.length ? reply(200, reminders[0]) : reply(404, {})) : reply(200, { reminders });
+  } catch (error) {
+    console.error("Não foi possível consultar lembretes:", error?.code ?? "erro");
+    return reply(503, {});
+  }
+}).listen(port, "127.0.0.1", () => console.log("Ponte de lembretes ativa somente no loopback, porta " + port));
