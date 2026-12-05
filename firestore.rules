@@ -145,9 +145,16 @@ service cloud.firestore {
       return isSignedIn() && signedDiscordWorkerFor(companyId);
     }
 
+    function validDiscordMediaUrl(url) {
+      return url is string && url.size() <= 2048
+        && url.matches('^https://[A-Za-z0-9.-]+[.]([A-Za-z][A-Za-z0-9-]*)([/?#][^ ]*)?$');
+    }
+
     function validDiscordTemplate(data) {
       return data.keys().hasAll(['format', 'title', 'text', 'color', 'footer'])
-        && data.keys().hasOnly(['format', 'title', 'text', 'color', 'footer'])
+        && data.keys().hasOnly(['format', 'title', 'text', 'color', 'footer', 'thumbnailUrl', 'imageUrl'])
+        && (!data.keys().hasAny(['thumbnailUrl']) || validDiscordMediaUrl(data.thumbnailUrl))
+        && (!data.keys().hasAny(['imageUrl']) || validDiscordMediaUrl(data.imageUrl))
         && data.format in ['text', 'embed']
         && data.title is string && data.title.size() <= 120
         && (data.format == 'text' || data.title.size() > 0)

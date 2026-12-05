@@ -147,6 +147,8 @@ test("editor exige administrador e a ponte só pode reivindicar e finalizar a pr
   await assertFails(setDoc(ref(admin,"template"),{...template, discordUserId:"123456789012345678"}));
   await assertFails(setDoc(ref(admin,"template"),{...template,text:"x".repeat(1701)}));
   await assertSucceeds(setDoc(ref(admin,"template"),template));
+  await assertFails(setDoc(ref(admin,"template"),{...template,imageUrl:"http://images.example.com/banner.png"}));
+  await assertSucceeds(setDoc(ref(admin,"template"),{...template,imageUrl:"https://images.example.com/banner.png",thumbnailUrl:"https://images.example.com/thumb.png"}));
   await assertSucceeds(getDoc(ref(worker,"template")));
   await assertFails(setDoc(ref(worker,"template"),template));
   const request = {id:"12345678-abcd-4321-aaaa-123456789abc",status:"queued",template,requestedBy:admin,requestedAt:serverTimestamp()};

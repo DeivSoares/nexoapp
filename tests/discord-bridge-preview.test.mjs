@@ -38,7 +38,7 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     });
     const editor = doc(env.authenticatedContext("demo-admin").firestore(),path);
     const id = "12345678-abcd-4321-aaaa-123456789abc";
-    const template = {format:"embed",title:"Vencimento {{quando_vence}}",text:"Data: {{data_vencimento}}",color:"#0066FF",footer:"Teste"};
+    const template = {format:"embed",title:"Vencimento {{quando_vence}}",text:"Data: {{data_vencimento}}",color:"#0066FF",footer:"Teste",thumbnailUrl:"https://images.example.com/thumb.png",imageUrl:"https://images.example.com/banner.png"};
     await setDoc(editor,{id,status:"queued",template,requestedBy:"demo-admin",requestedAt:serverTimestamp()});
 
     const socket=createServer(); socket.listen(0,"127.0.0.1"); await once(socket,"listening");
@@ -61,6 +61,8 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.match(preview.message.content,/^\[TESTE\]/);
     assert.equal(preview.message.embeds[0].title,"Vencimento hoje");
     assert.equal(preview.message.embeds[0].description,"Data: 15/01/2030");
+    assert.equal(preview.message.embeds[0].thumbnail.url,template.thumbnailUrl);
+    assert.equal(preview.message.embeds[0].image.url,template.imageUrl);
     assert.equal(preview.discordUserId,undefined);
     assert.deepEqual(await (await post("claim")).json(),{preview:null});
     assert.equal((await post(id+"/sent")).status,200);
