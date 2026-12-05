@@ -512,3 +512,29 @@ td { border-color: #ffffff8f; }
 a.collection-contact { display: inline-flex; align-items: center; text-decoration: none; }
 .collection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .receipt-date { display: block; margin-top: 3px; color: var(--muted); white-space: nowrap; }
+
+.discord-reminder-card { container-type: inline-size; padding: 15px; border: 1px solid color-mix(in srgb, var(--blue) 23%, var(--line)); border-radius: 12px; background: linear-gradient(125deg, color-mix(in srgb, var(--blue-soft) 42%, transparent), transparent 78%), var(--surface); }
+.discord-reminder-heading { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-bottom: 15px; }
+.discord-reminder-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: var(--blue-dark); background: var(--blue-soft); }
+.discord-reminder-card .discord-reminder-heading h3 { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); }
+.discord-reminder-heading p { margin: 3px 0 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.discord-reminder-status { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); color: var(--ink); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.discord-reminder-status::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.discord-reminder-status[data-active="true"] { background: var(--green-soft); color: var(--green); }
+.discord-reminder-form { display: grid; gap: 11px; }
+.discord-reminder-consent { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 10px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--canvas) 22%, var(--surface)); cursor: pointer; }
+.discord-reminder-consent:hover, .discord-reminder-consent:focus-within { border-color: var(--blue); }
+.discord-reminder-consent:has(input:checked) { border-color: color-mix(in srgb, var(--blue) 55%, var(--line)); background: color-mix(in srgb, var(--blue-soft) 44%, var(--surface)); }
+.discord-reminder-consent:has(input:disabled) { cursor: default; opacity: .7; }
+.discord-reminder-consent input[type="checkbox"] { width: 18px; height: 18px; margin: 1px 0 0; padding: 0; accent-color: var(--blue-dark); cursor: inherit; }
+.discord-reminder-consent strong, .discord-reminder-consent small { display: block; line-height: 1.45; }
+.discord-reminder-consent strong { color: var(--ink); font-size: 11px; }
+.discord-reminder-consent small { margin-top: 2px; color: var(--muted); font-size: 10px; }
+.discord-reminder-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.discord-reminder-actions button:disabled { cursor: not-allowed; opacity: .62; }
+.discord-reminder-feedback { margin: 9px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+
+@container (max-width: 370px) {
+  .discord-reminder-heading { grid-template-columns: auto minmax(0, 1fr); }
+  .discord-reminder-status { grid-column: 2; justify-self: start; }
+}
