@@ -639,9 +639,13 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
               <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
               <td><Status value={entry.status} />{entry.receivedDate && <small className="receipt-date">Em {formatShortDate(entry.receivedDate)}</small>}</td><td><div className="row-actions">
                 {discordAccess && entry.clientId && entry.revenueKind === "monthly" && canMarkCollectionReceived(entry) &&
-                  <button className="button button-secondary" type="button" disabled={discord.disabled}
-                    onClick={() => void discord.request("manual", entry)} aria-label={"Enviar cobrança pelo Discord: " + entry.description}>Enviar pelo Discord</button>}
-                {canEdit && canMarkCollectionReceived(entry) && <button className="button button-secondary" type="button" onClick={() => onReceive(entry)} aria-label={"Marcar como recebido: " + entry.description}>Marcar como recebido</button>}
+                  <button className="row-action finance-action finance-action-discord" type="button" disabled={discord.disabled}
+                    onClick={() => void discord.request("manual", entry)} aria-label={"Enviar cobrança pelo Discord: " + entry.description} title="Enviar pelo Discord">
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M19.73 4.87a18.1 18.1 0 0 0-4.46-1.38c-.19.34-.42.8-.58 1.16a16.8 16.8 0 0 0-5.38 0c-.16-.37-.39-.82-.58-1.16a18.1 18.1 0 0 0-4.46 1.38C1.45 9.04.68 13.1 1.06 17.1a18.1 18.1 0 0 0 5.47 2.76c.44-.6.83-1.22 1.17-1.89-.64-.24-1.25-.54-1.83-.88l.45-.36c3.53 1.63 7.35 1.63 10.84 0l.45.36c-.58.34-1.2.64-1.84.88.34.67.73 1.3 1.17 1.89a18.1 18.1 0 0 0 5.47-2.76c.45-4.64-.77-8.66-2.68-12.23ZM8.4 14.7c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.85 2.16-1.92 2.16Zm7.2 0c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.84 2.16-1.92 2.16Z" /></svg>
+                  </button>}
+                {canEdit && canMarkCollectionReceived(entry) && <button className="row-action renewal-confirm finance-action" type="button" onClick={() => onReceive(entry)} aria-label={"Marcar como recebido: " + entry.description} title="Marcar como recebido">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4 4L19 6" /></svg>
+                </button>}
                 {canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={"Excluir lançamento " + entry.description} title="Excluir lançamento">×</button>}
               </div></td>
             </tr>)}

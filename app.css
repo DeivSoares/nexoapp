@@ -538,3 +538,10 @@ a.collection-contact { display: inline-flex; align-items: center; text-decoratio
   .discord-reminder-heading { grid-template-columns: auto minmax(0, 1fr); }
   .discord-reminder-status { grid-column: 2; justify-self: start; }
 }
+
+.finance-action { display: inline-grid; place-items: center; padding: 0; flex: 0 0 auto; }
+.finance-action svg { width: 14px; height: 14px; display: block; pointer-events: none; }
+.row-action.finance-action-discord { color: #4752c4; }
+:root[data-theme="dark"] .row-action.finance-action-discord { color: #a3aaff; }
+.row-action.finance-action:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.row-action.finance-action:disabled { opacity: .45; cursor: not-allowed; }
