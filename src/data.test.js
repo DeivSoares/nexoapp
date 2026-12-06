@@ -18,6 +18,7 @@ import {
   getClientContracts,
   isRenewalDue,
   removeClientRevenue,
+  replaceClientContract,
   syncClientRevenue,
   syncClientRenewalStatuses,
   updateServiceAndClients,
@@ -32,6 +33,23 @@ const client = {
   entryAmount: 500,
   renewal: "2026-11-15",
 };
+
+test("editar o segundo serviço altera apenas seu contrato e sua cobrança", () => {
+  const today = new Date(2026, 10, 1);
+  const main = {id:"main", plan:"Site", status:"ATIVO", monthly:100, entryAmount:0, renewal:"2026-11-18"};
+  const other = {id:"other", plan:"Bot", status:"CANCELADO", monthly:80, entryAmount:0, renewal:"2026-11-24"};
+  const original = withClientContracts(client,[main,other]);
+  const before = syncClientRevenue([],original,today);
+  const changed = replaceClientContract(original,"other",{...other,id:"must-not-change",monthly:95,status:"ATIVO"});
+  assert.equal(changed.contracts[0],main);
+  assert.deepEqual(changed.contracts[1],{...other,monthly:95,status:"ATIVO"});
+  assert.equal(changed.plan,"Site");
+  const after = syncClientRevenue(before,changed,today);
+  assert.deepEqual(after.find(item=>item.contractId==="main"),before.find(item=>item.contractId==="main"));
+  assert.equal(after.find(item=>item.contractId==="other").id,before.find(item=>item.contractId==="other").id);
+  assert.equal(after.find(item=>item.contractId==="other").amount,95);
+  assert.throws(()=>replaceClientContract(original,"not-found",other),/não está mais/);
+});
 
 test("o editor oferece Ativo para reativar contratos cancelados", () => {
   assert.deepEqual(getClientStatusChoices(null, false), ["ATIVO"]);

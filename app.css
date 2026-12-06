@@ -548,3 +548,31 @@ a.collection-contact { display: inline-flex; align-items: center; text-decoratio
 :root[data-theme="dark"] .row-action.finance-action-discord { color: #a3aaff; }
 .row-action.finance-action:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .row-action.finance-action:disabled { opacity: .45; cursor: not-allowed; }
+
+.cash-chart-heading { flex-wrap: wrap; row-gap: 8px; }
+.cash-report-toggle { white-space: nowrap; }
+.cash-chart-month { appearance: none; display: block; background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; min-width: 0; cursor: pointer; }
+.cash-chart-month:hover, .cash-chart-month[aria-pressed="true"] { background: var(--blue-soft, #7388ea24); border-color: var(--line); }
+.cash-chart-month:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.cash-chart-month[aria-pressed="true"] > span { color: var(--ink); font-weight: 700; }
+.cash-report { display: grid; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.cash-report-header { display: flex; justify-content: space-between; align-items: end; gap: 10px; flex-wrap: wrap; }
+.cash-report-header h3, .cash-report-header p { margin: 0; }
+.cash-report-header p, .cash-report-period span, .cash-report small, .cash-report-empty { color: var(--muted); }
+.cash-report-period { display: grid; gap: 4px; font-size: 12px; }
+.cash-report-period input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-width: 100%; }
+:root[data-theme="dark"] .cash-report-period input { color-scheme: dark; }
+.cash-report-total, .cash-report-group { border: 1px solid var(--line); border-radius: 8px; }
+.cash-report-total { padding: 10px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.cash-report-total strong { color: var(--green); font-size: 18px; }
+.cash-report-groups { display: grid; gap: 6px; }
+.cash-report-group summary, .cash-report-group li { display: grid; align-items: baseline; gap: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.cash-report-group summary { grid-template-columns: auto minmax(0,1fr) auto; cursor: pointer; padding: 10px; }
+.cash-report-group summary::-webkit-details-marker { display: none; }
+.cash-report-group summary::before { content: "+"; color: var(--muted); }
+.cash-report-group[open] summary::before { content: "−"; }
+.cash-report-group small { display: block; }
+.cash-report-group ul { list-style: none; margin: 0; padding: 0 10px; }
+.cash-report-group li { grid-template-columns: minmax(0,1fr) auto; border-top: 1px solid var(--line); padding: 7px 0; }
+.cash-report-group summary > strong, .cash-report-group li > span { white-space: nowrap; }
+.cash-report-empty { margin: 0; font-size: 13px; }

@@ -237,6 +237,16 @@ export function getClientContracts(client) {
   }];
 }
 
+export function replaceClientContract(client, contractId, updatedContract) {
+  const contracts = getClientContracts(client);
+  if (!contractId || contracts.filter(contract => contract.id === contractId).length !== 1) {
+    throw new Error("O serviço selecionado não está mais vinculado ao cliente.");
+  }
+  return withClientContracts(client, contracts.map(contract => contract.id === contractId
+    ? { ...updatedContract, id: contract.id }
+    : contract));
+}
+
 export function getActiveClientServiceCount(clients) {
   return clients.reduce((total, client) => total + getClientContracts(client).filter((contract) => {
     const status = String(contract.status || CLIENT_ACTIVE).toLocaleUpperCase("pt-BR");

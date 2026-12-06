@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signOut, updateEmail, updatePassword } from "firebase/auth";
 import { firebaseAuth, firebaseConfigured } from "./firebase.js";
 import {
@@ -30,6 +30,7 @@ import {
   loadPlatformAdminAccess,
   loadPlatformAdminTeamMembers,
   removeClientRevenue,
+  replaceClientContract,
   syncClientRevenue,
   syncClientRenewalStatuses,
   subscribeData,
@@ -46,6 +47,7 @@ import { usernameToFirebaseEmail } from "./auth.js";
 import { getCompanyBusinessAccess } from "./membership.js";
 import { canManageDiscordDesigner } from "./discordDesignerAccess.js";
 import { useDiscordFinanceActions } from "./discordFinanceActions.js";
+import { MonthlyCashReport } from "./MonthlyCashReport.jsx";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { canMarkCollectionReceived, financeWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
 import { subscribeWhatsAppTemplate } from "./whatsAppSettings.js";
@@ -236,14 +238,19 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
   const [transactionType, setTransactionType] = useState("Receita");
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const primaryContract = client ? getClientContracts(client)[0] : null;
-  const matchedClientService = services.find((service) => service.id === primaryContract?.serviceId || service.name === primaryContract?.plan);
+  const contracts = client ? getClientContracts(client) : [];
+  const [editingContractId, setEditingContractId] = useState("");
+  const choosingContract = type === "client" && contracts.length > 1;
+  const selectedContract = choosingContract ? contracts.find(item => item.id === editingContractId) : contracts[0];
+  const matchedClientService = selectedContract?.serviceId
+    ? services.find(item => item.id === selectedContract.serviceId)
+    : services.find(item => item.name === selectedContract?.plan);
   const clientServiceChoices = [
     { value: "", label: services.length ? "Selecione um serviço" : "Nenhum serviço cadastrado", disabled: true },
     ...services.map((service) => ({ value: service.id, label: service.name })),
-    ...(primaryContract?.plan && !matchedClientService ? [{ value: "__existing__", label: primaryContract.plan }] : []),
+    ...(selectedContract && !matchedClientService ? [{ value: "__existing__", label: selectedContract.plan || "Manter serviço atual" }] : []),
   ];
-  const clientStatusChoices = getClientStatusChoices(primaryContract, Boolean(client));
+  const clientStatusChoices = getClientStatusChoices(selectedContract, Boolean(client));
 
   function applyServicePrices(event) {
     const service = services.find((item) => item.id === event.currentTarget.value);
@@ -251,9 +258,9 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
     if (service) {
       form.elements.namedItem("monthly").value = Number(service.monthly || 0);
       form.elements.namedItem("entryAmount").value = Number(service.entryAmount || 0);
-    } else if (event.currentTarget.value === "__existing__" && primaryContract) {
-      form.elements.namedItem("monthly").value = Number(primaryContract.monthly || 0);
-      form.elements.namedItem("entryAmount").value = Number(primaryContract.entryAmount || 0);
+    } else if (event.currentTarget.value === "__existing__" && selectedContract) {
+      form.elements.namedItem("monthly").value = Number(selectedContract.monthly || 0);
+      form.elements.namedItem("entryAmount").value = Number(selectedContract.entryAmount || 0);
     }
   }
 
@@ -277,11 +284,17 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
         <Field label="E-mail" name="email" type="email" placeholder="cliente@email.com" defaultValue={client?.email} required={false} />
         <Field label="WhatsApp" name="whatsapp" type="tel" placeholder="Ex.: +55 11 99999-9999" defaultValue={client?.whatsapp} required={false} />
         <Field label="Discord (usuário)" name="discord" placeholder="Ex.: usuario" defaultValue={client?.discord} required={false} />
-        <Field label="Serviço / contrato principal" name="serviceId" choices={clientServiceChoices} full defaultValue={matchedClientService?.id || (primaryContract?.plan ? "__existing__" : "")} onChange={applyServicePrices} />
-        <Field label="Mensalidade (R$)" name="monthly" type="number" min="0" step="0.01" defaultValue={primaryContract?.monthly} />
-        <Field label="Valor fixo / de entrada (R$)" name="entryAmount" type="number" min="0" step="0.01" defaultValue={primaryContract?.entryAmount ?? 0} required={false} />
-        <Field label="Próxima renovação" name="renewal" type="date" defaultValue={primaryContract?.renewal ?? getDateInDays(30)} disabled={primaryContract?.status === "EXPIRADO"} />
-        <Field label="Status" name="status" choices={clientStatusChoices} defaultValue={primaryContract?.status ?? "ATIVO"} />
+        {choosingContract && <Field label="Qual serviço você quer editar?" name="editingContract" full disabled={saving}
+          choices={[{value:"",label:"Selecione um serviço do cliente",disabled:true}, ...contracts.map((item,index) => ({
+            value:item.id, label:(index + 1) + ". " + (item.plan || "Serviço") + " · " + (item.status || "ATIVO") + (item.renewal ? " · " + formatShortDate(item.renewal) : ""),
+          }))]} onChange={event => { setEditingContractId(event.target.value); setSubmitError(""); }} />}
+        {(!choosingContract || selectedContract) && <Fragment key={selectedContract?.id || "new-contract"}>
+          <Field label="Serviço / contrato" name="serviceId" choices={clientServiceChoices} full defaultValue={matchedClientService?.id || (selectedContract ? "__existing__" : "")} onChange={applyServicePrices} />
+          <Field label="Mensalidade (R$)" name="monthly" type="number" min="0" step="0.01" defaultValue={selectedContract?.monthly} />
+          <Field label="Valor fixo / de entrada (R$)" name="entryAmount" type="number" min="0" step="0.01" defaultValue={selectedContract?.entryAmount ?? 0} required={false} />
+          <Field label="Próxima renovação" name="renewal" type="date" defaultValue={selectedContract?.renewal ?? getDateInDays(30)} disabled={selectedContract?.status === "EXPIRADO"} />
+          <Field label="Status" name="status" choices={clientStatusChoices} defaultValue={selectedContract?.status ?? "ATIVO"} />
+        </Fragment>}
       </>,
     },
     contract: {
@@ -332,10 +345,12 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (type === "client" && client && !selectedContract) return;
     setSaving(true);
     setSubmitError("");
     try {
-      await onSave(type, Object.fromEntries(new FormData(event.currentTarget).entries()), client, service);
+      const { editingContract: _selection, ...values } = Object.fromEntries(new FormData(event.currentTarget).entries());
+      await onSave(type, values, client, service, selectedContract?.id);
     } catch (error) {
       setSubmitError(error.message || (type === "member" ? "Não foi possível criar o usuário." : "Não foi possível salvar os dados."));
     } finally {
@@ -356,7 +371,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
         {submitError && <p className="form-error" role="alert">{submitError}</p>}
         <div className="dialog-actions">
           <button className="button button-secondary" type="button" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Salvando..." : type === "member" ? "Criar usuário" : "Salvar"}</button>
+          <button className="button button-primary" type="submit" disabled={saving || (choosingContract && !selectedContract)}>{saving ? "Salvando..." : type === "member" ? "Criar usuário" : "Salvar"}</button>
         </div>
       </form>
     </dialog>
@@ -489,7 +504,10 @@ function ProfileAvatar({ profile, className = "" }) {
 }
 
 function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, canEdit }) {
-  const monthIncome = getMonthlyIncome(data.transactions, getMonthKey());
+  const currentMonth = getMonthKey();
+  const [reportMonth, setReportMonth] = useState(currentMonth);
+  const [reportOpen, setReportOpen] = useState(false);
+  const monthIncome = getMonthlyIncome(data.transactions, currentMonth);
   const financeAllocation = getFinanceAllocation(data.transactions, data.financePlan);
   const pending = getReceivableTotal(data.transactions);
   const activeServices = getActiveClientServiceCount(data.clients);
@@ -498,12 +516,9 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, can
   const dateLabel = today.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long", year: "numeric" }).toLocaleUpperCase("pt-BR");
   const greeting = today.getHours() < 12 ? "Bom dia" : today.getHours() < 18 ? "Boa tarde" : "Boa noite";
   const monthLabels = Array.from({ length: 6 }, (_, index) => getMonthKey(index - 5));
-  const currentMonth = getMonthKey();
   const monthValues = monthLabels.map((month) => ({
     month,
-    income: month === currentMonth
-      ? getMonthlyIncome(data.transactions, month)
-      : getConfirmedIncome(data.transactions, month),
+    income: getConfirmedIncome(data.transactions, month),
     outflow: getMonthlyOutflow(data.transactions, month, data.financePlan),
   }));
   const maxMonthValue = Math.max(...monthValues.flatMap(({ income, outflow }) => [income, outflow.total]), 1);
@@ -512,8 +527,8 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, can
     const date = new Date(`${month}-01T12:00:00`);
     const label = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(date);
     const values = monthValues[index];
-    return `${label}: entradas ${formatCurrency(values.income)}, saídas ${formatCurrency(values.outflow.total)}, incluindo despesas de ${formatCurrency(values.outflow.expenses)}, guardar ${formatCurrency(values.outflow.saving)} e investir ${formatCurrency(values.outflow.investing)}`;
-  }).join("; ");
+    return `${label}: recebido ${formatCurrency(values.income)}, saídas ${formatCurrency(values.outflow.total)}. Ver relatório de caixa.`;
+  });
 
   return (
     <>
@@ -530,19 +545,26 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, can
       </section>
       <section className="overview-grid">
         <article className="panel">
-          <div className="panel-heading"><div><h2>Entradas e saídas ao longo do tempo</h2><p>Saídas incluem despesas e valores separados segundo as regras atuais de guardar e investir.</p></div><div className="chart-legend"><span><i className="chart-legend-income" />Entradas</span><span><i className="chart-legend-outflow" />Saídas</span></div></div>
+          <div className="panel-heading cash-chart-heading"><div><h2>Entradas e saídas ao longo do tempo</h2><p>Entradas mostram pagamentos recebidos. Saídas incluem despesas e reservas planejadas.</p></div>
+            <button className="button button-secondary cash-report-toggle" type="button" aria-expanded={reportOpen} aria-controls="cash-report" onClick={() => setReportOpen(open => !open)}>Relatório de caixa</button>
+          </div>
+          <div className="chart-legend"><span><i className="chart-legend-income" />Recebido</span><span><i className="chart-legend-outflow" />Saídas</span></div>
           <div className="chart-totals">
-            <div className="chart-summary"><strong>{formatCurrency(monthIncome)}</strong><span className="positive">entradas este mês</span></div>
+            <div className="chart-summary"><strong>{formatCurrency(monthValues.at(-1).income)}</strong><span className="positive">recebido este mês</span></div>
             <div className="chart-summary"><strong>{formatCurrency(currentOutflow)}</strong><span className="chart-outflow-label">saídas este mês</span></div>
           </div>
-          <div className="chart" role="img" aria-label={chartDescription}>{monthValues.map(({ month, income, outflow }, index) => {
+          <div className="chart" role="group" aria-label="Gráfico mensal de entradas e saídas. Selecione um mês para ver o relatório.">{monthValues.map(({ month, income, outflow }, index) => {
             const date = new Date(`${month}-01T12:00:00`);
             const label = new Intl.DateTimeFormat("pt-BR", { month: "short" }).format(date).replace(".", "");
-            return <div className="chart-column" key={month}><div className="chart-bars">
+            return <button type="button" className="chart-column cash-chart-month" key={month}
+              aria-label={chartDescription[index]} aria-pressed={reportOpen && reportMonth === month}
+              onClick={() => { setReportMonth(month); setReportOpen(true); }}>
+              <div className="chart-bars" aria-hidden="true">
               <div className="chart-bar is-income" style={{ height: `${income > 0 ? income / maxMonthValue * 100 : 0}%` }} title={`${label}: entradas ${formatCurrency(income)}`} />
               <div className="chart-bar is-expense" style={{ height: `${outflow.total > 0 ? outflow.total / maxMonthValue * 100 : 0}%` }} title={`${label}: saídas ${formatCurrency(outflow.total)}`} />
-            </div><span>{label}</span></div>;
+            </div><span aria-hidden="true">{label}</span></button>;
           })}</div>
+          {reportOpen && <MonthlyCashReport month={reportMonth} onMonthChange={setReportMonth} transactions={data.transactions} clients={data.clients} />}
         </article>
         <article className="panel">
           <div className="panel-heading"><div><h2>Atividade recente</h2><p>Últimas atualizações da operação</p></div></div>
@@ -1130,7 +1152,7 @@ export default function App() {
     };
   }
 
-  async function handleSave(type, values, clientToUpdate = null, serviceToUpdate = null) {
+  async function handleSave(type, values, clientToUpdate = null, serviceToUpdate = null, contractToUpdateId) {
     const normalizedName = values.name?.trim();
     const maySave = type === "member" ? businessAccess.admin || platformAdmin
       : type === "transaction" ? businessAccess.editFinance
@@ -1215,24 +1237,26 @@ export default function App() {
       }
       if (type === "client") {
         const selectedService = dataRef.current?.services.find((service) => service.id === values.serviceId);
-        const oldContracts = clientToUpdate ? getClientContracts(clientToUpdate) : [];
-        const oldPrimary = oldContracts[0];
-        const primaryContract = {
-          ...oldPrimary,
-          id: oldPrimary?.id || createId("ct"),
-          serviceId: selectedService?.id || oldPrimary?.serviceId || "",
-          plan: selectedService?.name || oldPrimary?.plan || "",
-          serviceType: selectedService?.type || oldPrimary?.serviceType || "",
+        const latestClient = clientToUpdate ? current.clients.find(item => item.id === clientToUpdate.id) : null;
+        if (clientToUpdate && !latestClient) throw new Error("O cliente não está mais cadastrado.");
+        const oldContract = latestClient && getClientContracts(latestClient).find(item => item.id === contractToUpdateId);
+        if (latestClient && !oldContract) throw new Error("O serviço selecionado não está mais vinculado ao cliente.");
+        const editedContract = {
+          ...oldContract,
+          id: oldContract?.id || createId("ct"),
+          serviceId: selectedService?.id || oldContract?.serviceId || "",
+          plan: selectedService?.name || oldContract?.plan || "",
+          serviceType: selectedService?.type || oldContract?.serviceType || "",
           monthly: Number(values.monthly),
           entryAmount: Number(values.entryAmount || 0),
-          renewal: values.renewal || oldPrimary?.renewal || "",
+          renewal: values.renewal || oldContract?.renewal || "",
           status: getClientRenewalStatus({
-            renewal: values.renewal || oldPrimary?.renewal,
-            status: values.status || oldPrimary?.status,
+            renewal: values.renewal || oldContract?.renewal,
+            status: values.status || oldContract?.status,
           }),
         };
-        const savedClient = withClientContracts({
-          ...clientToUpdate,
+        const clientFields = {
+          ...latestClient,
           ...values,
           id: clientToUpdate?.id || createId("c"),
           name: normalizedName,
@@ -1241,7 +1265,10 @@ export default function App() {
           whatsapp: values.whatsapp.trim(),
           discord: values.discord.trim(),
           initials: normalizedName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase(),
-        }, [primaryContract, ...oldContracts.slice(1)]);
+        };
+        const savedClient = latestClient
+          ? replaceClientContract({ ...clientFields, contracts: getClientContracts(latestClient) }, contractToUpdateId, editedContract)
+          : withClientContracts(clientFields, [editedContract]);
         const clients = clientToUpdate
           ? current.clients.map((entry) => entry.id === clientToUpdate.id ? savedClient : entry)
           : [...current.clients, savedClient];
