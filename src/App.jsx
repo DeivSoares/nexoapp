@@ -17,6 +17,7 @@ import {
   getFinanceAllocation,
   getDateInDays,
   getClientRenewalStatus,
+  getClientStatusChoices,
   getConfirmedIncome,
   getMonthKey,
   getMonthlyIncome,
@@ -242,9 +243,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
     ...services.map((service) => ({ value: service.id, label: service.name })),
     ...(primaryContract?.plan && !matchedClientService ? [{ value: "__existing__", label: primaryContract.plan }] : []),
   ];
-  const clientStatusChoices = client
-    ? [primaryContract?.status || "ATIVO", ...(String(primaryContract?.status || "").toLocaleUpperCase("pt-BR") === "CANCELADO" ? [] : ["CANCELADO"])]
-    : ["ATIVO"];
+  const clientStatusChoices = getClientStatusChoices(primaryContract, Boolean(client));
 
   function applyServicePrices(event) {
     const service = services.find((item) => item.id === event.currentTarget.value);

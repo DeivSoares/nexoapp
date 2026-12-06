@@ -58,11 +58,18 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     const post=(route,authorized=true)=>fetch("http://127.0.0.1:"+port+"/discord-preview/"+route,{
       method:"POST",headers:authorized?{Authorization:"Bearer "+token}:{},signal:AbortSignal.timeout(5000),
     });
+    async function waitClaim(request, field) {
+      for(let i=0;i<30;i++) {
+        const res=await request(); assert.equal(res.status,200,errors);
+        const body=await res.json(); if(body[field]) return body[field];
+        await pause(100);
+      }
+      throw Error("A escuta não recebeu o pedido: "+field+" "+errors);
+    }
     let ready=false;
     for(let i=0;i<45;i++){try{ready=(await post("claim",false)).status===401;if(ready)break;}catch{} if(cp.exitCode!==null)break;await pause(200);}
     assert.ok(ready,errors);
-    const res=await post("claim"); assert.equal(res.status,200,errors);
-    const {preview}=await res.json();
+    const preview=await waitClaim(()=>post("claim"),"preview");
     assert.equal(preview.id,id);
     assert.match(preview.message.content,/^\[TESTE\]/);
     assert.equal(preview.message.embeds[0].title,"Vencimento hoje");
@@ -76,7 +83,7 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.equal((await getDoc(editor)).data().status,"sent");
     const nextId = "12345678-abcd-4321-aaaa-123456789abd";
     await setDoc(editor,{id:nextId,status:"queued",template,requestedBy:"demo-admin",requestedAt:serverTimestamp()});
-    assert.equal((await (await post("claim")).json()).preview.id,nextId);
+    assert.equal((await waitClaim(()=>post("claim"),"preview")).id,nextId);
     assert.equal((await post(nextId+"/image-failed")).status,200);
     assert.equal((await getDoc(editor)).data().status,"image-failed");
     const checkSettled=(keys,authorized=true)=>fetch("http://127.0.0.1:"+port+"/discord-reminders/settled",{
@@ -115,7 +122,7 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     await setDoc(doc(owner,actionPath),request);
     assert.equal((await control("claim",false)).status,401);
     assert.deepEqual(await (await control("claim-clear")).json(),{action:null});
-    assert.equal((await (await control("claim")).json()).action.kind,"manual");
+    assert.equal((await waitClaim(()=>control("claim"),"action")).kind,"manual");
     assert.deepEqual(await (await control("claim")).json(),{action:null});
     const response=await control("resolve/"+id);
     assert.equal(response.status,200,errors);
@@ -130,7 +137,7 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.equal((await control(id+"/not-eligible")).status,200);
     const clearId="00000000-abcd-4321-aaaa-123456789abc";
     await setDoc(doc(owner,actionPath),{...request,id:clearId,kind:"clear",entryId:"",dueDate:""});
-    assert.equal((await (await control("claim-clear")).json()).action.kind,"clear");
+    assert.equal((await waitClaim(()=>control("claim-clear"),"action")).kind,"clear");
     assert.equal((await control(clearId+"/cleared")).status,200);
     assert.equal((await getDoc(doc(owner,actionPath))).data().status,"cleared");
   } finally {

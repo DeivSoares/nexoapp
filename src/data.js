@@ -284,6 +284,12 @@ function daysUntilRenewal(renewal, today = new Date()) {
   return Math.round((renewalDate.getTime() - todayDate.getTime()) / 86_400_000);
 }
 
+export function getClientStatusChoices(contract, editing) {
+  if (!editing) return [CLIENT_ACTIVE];
+  const current = contract?.status || CLIENT_ACTIVE;
+  return [current, isCancelledClient(contract || {}) ? CLIENT_ACTIVE : CLIENT_CANCELLED];
+}
+
 export function getClientRenewalStatus(client, today = new Date()) {
   if (isCancelledClient(client)) return CLIENT_CANCELLED;
   if (isInactiveClient(client)) return "Inativo";

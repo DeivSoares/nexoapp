@@ -5,6 +5,7 @@ import {
   deleteTransaction,
   getActiveClientServiceCount,
   getClientRenewalStatus,
+  getClientStatusChoices,
   getFinanceAllocation,
   formatActivityDate,
   getMonthlyOutflow,
@@ -31,6 +32,36 @@ const client = {
   entryAmount: 500,
   renewal: "2026-11-15",
 };
+
+test("o editor oferece Ativo para reativar contratos cancelados", () => {
+  assert.deepEqual(getClientStatusChoices(null, false), ["ATIVO"]);
+  assert.deepEqual(getClientStatusChoices({status:"ATIVO"}, true), ["ATIVO", "CANCELADO"]);
+  assert.deepEqual(getClientStatusChoices({status:"CANCELADO"}, true), ["CANCELADO", "ATIVO"]);
+  assert.deepEqual(getClientStatusChoices({status:"Cancelado"}, true), ["Cancelado", "ATIVO"]);
+  assert.deepEqual(getClientStatusChoices({status:"EXPIRADO"}, true), ["EXPIRADO", "CANCELADO"]);
+});
+
+test("reativar reaplica a data de vencimento sem duplicar mensalidades nem reabrir pagamento", () => {
+  const today = new Date(2026,10,1);
+  const [contract] = getClientContracts(client);
+  const past = {...contract, status:"ATIVO", renewal:"2026-10-30"};
+  const near = {...contract, status:"ATIVO", renewal:"2026-11-05"};
+  assert.equal(getClientRenewalStatus(past,today),"EXPIRADO");
+  assert.equal(getClientRenewalStatus(near,today),"PRAZO 4 DIAS");
+
+  const cancelled = withClientContracts(client,[{...contract,status:"CANCELADO"}]);
+  const current = syncClientRevenue([],cancelled,today);
+  const selected = getClientStatusChoices(getClientContracts(cancelled)[0],true)[1];
+  const restored = withClientContracts(cancelled,[{...contract,status:getClientRenewalStatus({...contract,status:selected},today)}]);
+  assert.equal(restored.status,"ATIVO");
+  assert.equal(restored.renewal,cancelled.renewal);
+  const after = syncClientRevenue(current,restored,today);
+  const monthly = current.find(entry=>entry.revenueKind==="monthly");
+  assert.deepEqual(after.filter(entry=>entry.revenueKind==="monthly").map(({id,status})=>[id,status]),[[monthly.id,"ATIVO"]]);
+  const paid = {...monthly,status:"Recebido"};
+  const unchanged = syncClientRevenue([paid],restored,today);
+  assert.deepEqual(unchanged.filter(entry=>entry.revenueKind==="monthly"),[paid]);
+});
 
 test("lists valid renewals from today through the next ten days in date order", () => {
   const today = new Date(2026, 9, 24, 23, 30);

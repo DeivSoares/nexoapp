@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from "firebase/auth";
-import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, runTransaction, serverTimestamp } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, onSnapshot, runTransaction, serverTimestamp } from "firebase/firestore";
 import { labelForReminder, manualReminderCandidate, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
 import { makeDiscordMessage, exampleReminder } from "./discord-message.mjs";
 import { reconcileApprovedBilling } from "./src/billingReview.js";
@@ -41,11 +41,39 @@ const read = (...segments) => getDocFromServer(doc(firestore, "companies", compa
 const previewRef = doc(firestore, "companies", companyId, "discordReminderMessage", "preview");
 const previewIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
+function freshPreview(pending) {
+  return pending?.status === "queued" && previewIdPattern.test(pending.id)
+    && Date.now() - pending.requestedAt?.toMillis() < 115000;
+}
+
+// One narrow listener per control document. Idle bot requests never read Firestore.
+// The snapshot is only a hint; each real claim is still validated in a transaction.
+function watchControl(ref) {
+  let value, ready = false, delay = 60_000;
+  function listen() {
+    onSnapshot(ref, { includeMetadataChanges: true }, snapshot => {
+      ready = !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites;
+      value = ready ? snapshot.data() : undefined;
+      if (ready) delay = 60_000;
+    }, error => {
+      ready = false;
+      value = undefined;
+      console.warn("Escuta de controles Discord interrompida:", error?.code ?? "erro");
+      setTimeout(listen, delay).unref();
+      delay = Math.min(900_000, delay * 2);
+    });
+  }
+  listen();
+  return () => ready ? value : undefined;
+}
+const previewHint = watchControl(previewRef);
+
 async function claimPreview() {
+  const hint = previewHint();
+  if (!freshPreview(hint)) return null;
   return runTransaction(firestore, async transaction => {
     const pending = (await transaction.get(previewRef)).data();
-    if (!pending || pending.status !== "queued" || !previewIdPattern.test(pending.id)
-      || !(Date.now() - pending.requestedAt?.toMillis() < 115000)) return null;
+    if (!freshPreview(pending) || pending.id !== hint.id) return null;
     const message = makeDiscordMessage(pending.template, exampleReminder, true);
     transaction.update(previewRef, { status: "sending", updatedAt: serverTimestamp() });
     return { id: pending.id, message };
@@ -62,6 +90,7 @@ async function closePreview(id, status) {
 }
 
 const actionRef = doc(firestore, "companies", companyId, "discordReminderMessage", "action");
+const actionHint = watchControl(actionRef);
 const actionStatuses = new Set(["sent", "report-unconfirmed", "not-eligible", "filtered", "dm-blocked", "delivery-unconfirmed", "failed", "cleared"]);
 
 function freshAction(pending, status) {
@@ -71,9 +100,11 @@ function freshAction(pending, status) {
 }
 
 async function claimAction(includeManual) {
+  const hint = actionHint();
+  if (!freshAction(hint, "queued") || (hint.kind === "manual" && !includeManual)) return null;
   return runTransaction(firestore, async transaction => {
     const pending = (await transaction.get(actionRef)).data();
-    if (!freshAction(pending, "queued") || (pending.kind === "manual" && !includeManual)) return null;
+    if (!freshAction(pending, "queued") || pending.id !== hint.id || (pending.kind === "manual" && !includeManual)) return null;
     transaction.update(actionRef, { status:"sending", updatedAt:serverTimestamp() });
     return { id:pending.id, kind:pending.kind, requestedAt:pending.requestedAt.toDate().toISOString() };
   });
@@ -140,7 +171,7 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   const path = req.url || "";
-  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "finance-direct-v9" });
+  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "finance-quota-v10" });
   if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
   if (req.method === "POST") {
     try {
