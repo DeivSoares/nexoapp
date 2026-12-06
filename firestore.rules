@@ -251,6 +251,17 @@ service cloud.firestore {
             || (resource.data.status == 'sending' && request.resource.data.status in ['sent', 'dm-blocked', 'image-failed', 'failed'])));
     }
 
+    match /companies/{companyId}/discordReminderDelivery/{cycleKey} {
+      allow get: if canManageDiscordDesigner(companyId);
+      allow list: if canManageDiscordDesigner(companyId) && request.query.limit <= 30;
+      allow create, update: if discordWorkerFor(companyId)
+        && cycleKey.matches('^[a-f0-9]{64}$')
+        && request.resource.data.keys().hasOnly(['status', 'timing', 'recordedAt'])
+        && request.resource.data.status in ['sent', 'dm-blocked', 'delivery-unconfirmed']
+        && request.resource.data.timing in ['today', 'oneDay', 'threeDays', 'manual']
+        && request.resource.data.recordedAt == request.time;
+    }
+
     match /companies/{companyId}/discordReminderContacts/{clientId} {
       allow get: if canEditFinance(companyId) || discordWorkerFor(companyId);
       allow create, update: if canEditFinance(companyId)

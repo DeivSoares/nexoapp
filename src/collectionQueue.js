@@ -1,4 +1,5 @@
 import { isReceivedRevenue } from "./data.js";
+import { setPaymentProof } from "./paymentProof.js";
 import { DEFAULT_WHATSAPP_TEMPLATE, renderWhatsAppMessage } from "./whatsAppMessage.js";
 
 function dayKey(date) {
@@ -24,7 +25,7 @@ export function canMarkCollectionReceived(entry) {
       || (status === "ativo" && entry.revenueKind === "monthly"));
 }
 
-export function markCollectionReceived(data, expected, receivedBy, now = new Date(), receivedDate = dayKey(now)) {
+export function markCollectionReceived(data, expected, receivedBy, now = new Date(), receivedDate = dayKey(now), paymentProofUrl) {
   if (!expected?.id || typeof receivedBy !== "string" || !receivedBy) throw new Error("Cobrança ou responsável inválido.");
   const matches = data.transactions.filter(entry => entry.id === expected.id);
   if (matches.length !== 1) throw new Error("A cobrança mudou ou não existe mais. Confira a fila antes de tentar novamente.");
@@ -39,6 +40,7 @@ export function markCollectionReceived(data, expected, receivedBy, now = new Dat
     throw new Error("A cobrança mudou. Confira os dados atualizados antes de confirmar.");
   }
   const received = { ...entry, status: "Recebido", receivedDate, receivedAt: now.toISOString(), receivedBy };
+  setPaymentProof(received, paymentProofUrl);
   return { ...data, transactions: data.transactions.map(item => item === entry ? received : item) };
 }
 

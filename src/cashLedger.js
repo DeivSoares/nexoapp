@@ -1,6 +1,7 @@
 import { confirmClientRenewal, createId, getClientContracts, isReceivedRevenue } from "./data.js";
 import { markCollectionReceived } from "./collectionQueue.js";
 import { canLinkMonthlyClient } from "./monthlyClientLink.js";
+import { setPaymentProof } from "./paymentProof.js";
 
 export const cashCategories = ["Mensalidade", "Projeto", "Serviço", "Infraestrutura", "Ferramentas", "Outros"];
 
@@ -31,7 +32,7 @@ export function saveCashMovement(data, expected, fields, now = new Date()) {
     const matches = data.transactions.filter(item => item.id === expected.id);
     [entry] = matches;
     if (matches.length !== 1 || !isCashMovement(entry)
-      || ["type","date","receivedDate","amount","status","description","category","clientId","contractId","reportClientId"].some(key => entry[key] !== expected[key])) {
+      || ["type","date","receivedDate","amount","status","description","category","clientId","contractId","reportClientId","paymentProofUrl"].some(key => entry[key] !== expected[key])) {
       throw new Error("O lançamento mudou. Feche a janela e confira os dados antes de editar.");
     }
   }
@@ -48,7 +49,9 @@ export function saveCashMovement(data, expected, fields, now = new Date()) {
     date: managed && entry.revenueKind === "monthly" ? entry.date : fields.date};
   if (type === "income" && managed && entry.revenueKind === "monthly") next.receivedDate = fields.date;
   else if (type === "income" && entry?.receivedDate) next.receivedDate = fields.date;
+  if (type === "income") setPaymentProof(next, fields.paymentProofUrl);
   if (type === "expense") {
+    delete next.paymentProofUrl;
     delete next.receivedDate;
     delete next.receivedAt;
     delete next.receivedBy;
@@ -74,13 +77,13 @@ export function renewalChargeFor(data, client, contractId) {
   return rows.length === 1 ? rows[0] : null;
 }
 
-export function renewAndRecordCash(data, clientId, contractId, expected, uid, receivedDate, now = new Date()) {
+export function renewAndRecordCash(data, clientId, contractId, expected, uid, receivedDate, now = new Date(), paymentProofUrl) {
   const client = data.clients.find(item => item.id === clientId);
   const charge = client && renewalChargeFor(data, client, contractId);
   if (!expected || !charge || charge.id !== expected.id || charge.date !== expected.date || Number(charge.amount) !== Number(expected.amount)) {
     throw new Error("Não foi possível identificar a cobrança original. Atualize a página e confira o contrato.");
   }
-  const paid = markCollectionReceived(data, expected, uid, now, receivedDate);
+  const paid = markCollectionReceived(data, expected, uid, now, receivedDate, paymentProofUrl);
   const renewed = confirmClientRenewal(paid, clientId, contractId, now);
   if (renewed === paid) throw new Error("Este contrato não está disponível para renovar.");
   return renewed;

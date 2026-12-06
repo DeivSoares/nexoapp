@@ -48,7 +48,7 @@ export function reminderCandidates(entries, company, now = new Date()) {
     const key = reminderKey(entry, company, timing);
     if (seen.has(key)) return [];
     seen.add(key);
-    return [{ key, contactId: entry.clientId, dueDate: entry.date, timing }];
+    return [{ key, contactId: entry.clientId, dueDate: entry.date, timing, settlementKey:reminderKey(entry,company,"today") }];
   });
 }
 
@@ -74,4 +74,12 @@ export function reminderForContact(candidate, contact) {
   if (!contact || contact.enabled !== true || typeof contact.discordUserId !== "string" || !/^[1-9]\d{16,19}$/.test(contact.discordUserId)) return null;
   const { key, dueDate, timing, settlementKey } = candidate;
   return { key, dueDate, timing, discordUserId: contact.discordUserId, ...(settlementKey ? {settlementKey} : {}) };
+}
+
+export function parseDeliveryResult(body) {
+  if (!body || typeof body !== "object" || Object.keys(body).length !== 3
+    || typeof body.cycleKey !== "string" || !/^[a-f0-9]{64}$/.test(body.cycleKey)
+    || !["sent","dm-blocked","delivery-unconfirmed"].includes(body.status)
+    || !["today","oneDay","threeDays","manual"].includes(body.timing)) return null;
+  return { cycleKey:body.cycleKey, status:body.status, timing:body.timing };
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PaymentProofField } from "./PaymentProof.jsx";
 import { cashCategories, cashMovementDate, todayCashKey } from "./cashLedger.js";
 
 export function CashMovementEditor({ entry, clients, onSave, onClose }) {
@@ -36,6 +37,7 @@ export function CashMovementEditor({ entry, clients, onSave, onClose }) {
         required readOnly={Boolean(fixed)} /></label>
       <label className="form-field">Data do {type === "income" ? "recebimento" : "pagamento"}<input name="date" type="date"
         defaultValue={entry ? cashMovementDate(entry) : todayCashKey()} max={todayCashKey()} required /></label>
+      {type === "income" && <PaymentProofField value={entry?.paymentProofUrl} disabled={busy} />}
       {mayLink && <label className="form-field full">Cliente no relatório<select name="reportClientId" defaultValue={entry?.reportClientId || ""}>
         <option value="">Sem cliente vinculado</option>
         {clients.map(client => <option key={client.id} value={client.id}>{[client.name, client.company !== client.name ? client.company : ""].filter(Boolean).join(" · ")}</option>)}

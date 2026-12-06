@@ -50,6 +50,8 @@ import { MonthlyCashReport } from "./MonthlyCashReport.jsx";
 import { CashMovementDialog, CashMovementEditor } from "./CashMovementEditor.jsx";
 import { cashMovementDate, isCashMovement, renewAndRecordCash, renewalChargeFor, saveCashMovement } from "./cashLedger.js";
 import { ReceiveCollectionDialog } from "./ReceiveCollectionDialog.jsx";
+import { PaymentProofLink } from "./PaymentProof.jsx";
+import { DiscordDeliveryStatus, useDiscordDeliveryStatus } from "./DiscordDeliveryStatus.jsx";
 import { reportClientIdFor } from "./monthlyClientLink.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { canMarkCollectionReceived, financeWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
@@ -633,6 +635,7 @@ function ClientCollectionPanel({ data, clients, discordAccess, whatsAppCompanyId
   const byId = new Map(clients.map(client => [client.id, client]));
   const open = data.transactions.filter(entry => entry.revenueKind === "monthly" && byId.has(entry.clientId) && canMarkCollectionReceived(entry))
     .sort((a, b) => a.date.localeCompare(b.date));
+  const delivery = useDiscordDeliveryStatus(discordAccess?.companyId, open);
   return <section className="panel table-panel client-collections">
     <div className="panel-heading"><div><h2>Cobranças dos clientes</h2><p>Envie lembretes ou dê baixa sem mudar o vencimento.</p></div>
       {discordAccess && <button className="button button-secondary" type="button" disabled={discord.disabled}
@@ -648,7 +651,9 @@ function ClientCollectionPanel({ data, clients, discordAccess, whatsAppCompanyId
         const whatsAppUrl = financeWhatsAppUrl(entry, client, activeWhatsApp?.text);
         return <tr key={entry.id}><td><strong className="table-strong">{client.name || client.company}</strong>
           <small className="receipt-date">{entry.description}</small></td><td>{formatShortDate(entry.date)}</td>
-          <td>{formatCurrency(entry.amount)}</td><td><Status value={entry.status} /></td><td><div className="row-actions">
+          <td>{formatCurrency(entry.amount)}</td><td><Status value={entry.status} />
+            {discordAccess && <DiscordDeliveryStatus record={delivery.forEntry(entry)} ready={delivery.ready} error={delivery.error} />}
+          </td><td><div className="row-actions">
                 {discordAccess && entry.clientId && entry.revenueKind === "monthly" && canMarkCollectionReceived(entry) &&
                   <button className="row-action finance-action finance-action-discord" type="button" disabled={discord.disabled}
                     onClick={() => void discord.request("manual", entry)} aria-label={"Enviar cobrança pelo Discord: " + entry.description} title="Enviar pelo Discord">
@@ -720,7 +725,7 @@ function FinancePage({ data, search, onDelete, onSavePlan, canEdit, canDeleteLin
             {transactions.map(entry => {
               const attributedClient = entry.reportClientId ? clientsById.get(reportClientIdFor(entry)) : null;
               return <tr key={entry.id}>
-                <td><strong className="table-strong">{entry.description}</strong>{attributedClient && <small className="receipt-date">{attributedClient.name || attributedClient.company}</small>}</td>
+                <td><strong className="table-strong">{entry.description}</strong>{attributedClient && <small className="receipt-date">{attributedClient.name || attributedClient.company}</small>}<PaymentProofLink value={entry.paymentProofUrl} /></td>
                 <td>{entry.category}</td><td>{formatShortDate(cashMovementDate(entry))}</td>
                 <td><span className={entry.type === "income" ? "positive" : ""}>{entry.type === "income" ? "Receita" : "Despesa"}</span></td>
                 <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
@@ -1385,12 +1390,12 @@ export default function App() {
     }
   }
 
-  async function handleRenewalReceipt(renewal, date) {
+  async function handleRenewalReceipt(renewal, date, proofUrl) {
     if (!businessAccess.editOperations || !businessAccess.editFinance) throw new Error("Seu perfil não pode registrar esta renovação.");
     const now = new Date();
     const operation = writeQueueRef.current.then(async () => {
       await updateData(user.uid, current => addActivity(
-        renewAndRecordCash(current, renewal.clientId, renewal.contractId, renewal.entry, user.uid, date, now),
+        renewAndRecordCash(current, renewal.clientId, renewal.contractId, renewal.entry, user.uid, date, now, proofUrl),
         "Renovação confirmada: " + renewal.entry.description,
       ), "finance");
       setToast("Renovação confirmada e pagamento registrado no caixa.");
@@ -1661,13 +1666,13 @@ export default function App() {
     await operation;
   }
 
-  async function handleReceiveCollection(entry, receivedDate) {
+  async function handleReceiveCollection(entry, receivedDate, proofUrl) {
     if (!businessAccess.editFinance) throw new Error("Seu perfil não pode registrar pagamentos.");
     const summary = (entry.description || "Cobrança") + " · " + formatCurrency(entry.amount);
     const receivedAt = new Date();
     const operation = writeQueueRef.current.then(async () => {
       const { changed } = await updateData(user.uid, (current) => {
-        const next = markCollectionReceived(current, entry, user.uid, receivedAt, receivedDate);
+        const next = markCollectionReceived(current, entry, user.uid, receivedAt, receivedDate, proofUrl);
         return next === current ? current : addActivity(next, "Recebimento confirmado: " + summary);
       }, "finance");
       setToast(changed ? "Pagamento registrado. Não serão enviados novos lembretes dessa cobrança." : "Esta cobrança já foi recebida.");
@@ -1732,7 +1737,7 @@ export default function App() {
           {renewingCollection && <ReceiveCollectionDialog key={renewingCollection.entry.id} entry={renewingCollection.entry}
             title="Renovar e registrar pagamento" confirmLabel="Confirmar renovação e recebimento"
             note="A mensalidade atual entra no caixa e o próximo vencimento é atualizado no contrato."
-            onClose={() => setRenewingCollection(null)} onSave={(_entry, date) => handleRenewalReceipt(renewingCollection, date)} />}
+            onClose={() => setRenewingCollection(null)} onSave={(_entry, date, proofUrl) => handleRenewalReceipt(renewingCollection, date, proofUrl)} />}
           {visiblePage === "overview" && canViewFinance && <Overview data={{ ...data, activity: [...data.financeActivity || [], ...data.activity].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }} canEdit={businessAccess.editOperations} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
           {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} canReceive={businessAccess.editFinance} onReceive={handleReceiveCollection}
             whatsAppCompanyId={canDesignWhatsApp ? membership.companyId : null}

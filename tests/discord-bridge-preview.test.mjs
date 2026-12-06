@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createUserWithEmailAndPassword, connectAuthEmulator, getAuth } from "firebase/auth";
 import { initializeApp, deleteApp } from "firebase/app";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import { collection, doc, documentId, getDoc, getDocs, limit, query, serverTimestamp, setDoc, where } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -131,6 +131,31 @@ test("ponte autenticada reivindica uma prévia uma só vez e informa o resultado
     assert.equal(reminder.clientLabel,"Cliente fictício");
     assert.equal(reminder.timing,"manual");
     assert.match(reminder.settlementKey,/^[a-f0-9]{64}$/);
+    const delivery = (body, authorized=true) => fetch("http://127.0.0.1:"+port+"/discord-reminders/delivery",{
+      method:"POST",headers:{"Content-Type":"application/json",...(authorized?{Authorization:"Bearer "+token}:{})},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(5000),
+    });
+    const deliveryBody={cycleKey:reminder.settlementKey,status:"dm-blocked",timing:"manual"};
+    assert.equal((await delivery(deliveryBody,false)).status,401);
+    assert.equal((await delivery({...deliveryBody,discordUserId:"123456789012345678"})).status,400);
+    assert.equal((await delivery(deliveryBody)).status,200,errors);
+    const deliveryPath="companies/alpha/discordReminderDelivery";
+    const currentCycle=()=>where(documentId(),"in",[reminder.settlementKey]);
+    const deliveryQuery=db=>query(collection(db,deliveryPath),currentCycle(),limit(1));
+    const [failedDelivery]=(await getDocs(deliveryQuery(owner))).docs;
+    assert.equal(failedDelivery.data().status,"dm-blocked");
+    assert.deepEqual(Object.keys(failedDelivery.data()).sort(),["recordedAt","status","timing"]);
+    await assert.rejects(getDocs(deliveryQuery(unauthorized)),{code:"permission-denied"});
+    await assert.rejects(getDocs(query(collection(owner,deliveryPath),currentCycle())),{code:"permission-denied"});
+    await assert.rejects(setDoc(doc(owner,deliveryPath,reminder.settlementKey),{
+      status:"sent",timing:"manual",recordedAt:serverTimestamp(),
+    }),{code:"permission-denied"});
+    assert.equal((await delivery({...deliveryBody,status:"sent",timing:"oneDay"})).status,200,errors);
+    const latest=(await getDoc(doc(owner,deliveryPath,reminder.settlementKey))).data();
+    assert.equal(latest.status,"sent");
+    assert.equal(latest.timing,"oneDay");
+    assert.ok(latest.recordedAt.toMillis() >= failedDelivery.data().recordedAt.toMillis());
+
     // A baixa após a solicitação bloqueia a revalidação, sem precisar aprovar revisão.
     await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),ledgerPath),{...current,transactions:[{...invoice,status:"Recebido"}]}));
     assert.equal((await control("resolve/"+id)).status,404);

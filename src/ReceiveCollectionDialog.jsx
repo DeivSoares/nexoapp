@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PaymentProofField } from "./PaymentProof.jsx";
 import { formatCurrency, formatShortDate, getDateInDays } from "./data.js";
 
 export function ReceiveCollectionDialog({ entry, onClose, onSave, title = "Marcar como recebido", confirmLabel = "Confirmar recebimento", note = "A data define o mês do caixa. O lançamento e o vencimento continuam os mesmos." }) {
@@ -17,10 +18,11 @@ export function ReceiveCollectionDialog({ entry, onClose, onSave, title = "Marca
   async function submit(event) {
     event.preventDefault();
     if (!date || date > today || saving) return;
+    const paymentProofUrl = new FormData(event.currentTarget).get("paymentProofUrl");
     setSaving(true);
     setError("");
     try {
-      await onSave(entry, date);
+      await onSave(entry, date, paymentProofUrl);
       onClose();
     } catch (failure) {
       setError(failure.message || "Não foi possível registrar o pagamento.");
@@ -41,7 +43,7 @@ export function ReceiveCollectionDialog({ entry, onClose, onSave, title = "Marca
         <label htmlFor="collection-payment-date">Data em que o pagamento entrou</label>
         <input type="date" id="collection-payment-date" value={date} max={today} required disabled={saving}
           onChange={event => { setDate(event.target.value); setError(""); }} />
-      </div></div>
+      </div><PaymentProofField disabled={saving} /></div>
       <p className="security-note">{note}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">

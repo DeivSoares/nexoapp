@@ -583,3 +583,10 @@ a.collection-contact { display: inline-flex; align-items: center; text-decoratio
 .cash-new-movement form { max-width: 660px; }
 .client-collections { margin-top: 16px; }
 .client-collections .panel-heading { flex-wrap: wrap; gap: 8px; }
+
+.discord-delivery-status {
+  display: block;
+  margin-top: 0.375rem;
+  line-height: 1.4;
+  white-space: normal;
+}

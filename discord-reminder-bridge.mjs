@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from "firebase/auth";
-import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, onSnapshot, runTransaction, serverTimestamp } from "firebase/firestore";
-import { labelForReminder, manualReminderCandidate, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
+import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, onSnapshot, runTransaction, serverTimestamp, setDoc } from "firebase/firestore";
+import { labelForReminder, manualReminderCandidate, parseDeliveryResult, reminderCandidates, reminderForContact, settledReminderKeys } from "./discord-reminder-model.mjs";
 import { makeDiscordMessage, exampleReminder } from "./discord-message.mjs";
 import { reconcileApprovedBilling } from "./src/billingReview.js";
 
@@ -145,9 +145,8 @@ async function resolveManual(id) {
     ...(template ? {message:makeDiscordMessage(template,reminder)} : {}) };
 }
 
-async function validatedKeyBatch(req) {
+async function parseJson(req, limit) {
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") return null;
-  const limit = 18_000;
   if (Number(req.headers["content-length"]) > limit) { req.resume(); return null; }
   req.setTimeout(5000, () => req.destroy());
   const chunks = [];
@@ -157,12 +156,15 @@ async function validatedKeyBatch(req) {
     if (size > limit) { req.resume(); return null; }
     chunks.push(chunk);
   }
-  try {
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    const keys = body?.keys;
-    if (!Array.isArray(keys) || keys.length > 250 || keys.some(k => typeof k !== "string" || !/^[a-f0-9]{64}$/.test(k))) return null;
-    return keys;
-  } catch { return null; }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { return null; }
+}
+
+async function validatedKeyBatch(req) {
+  const body = await parseJson(req, 18_000);
+  const keys = body?.keys;
+  if (!Array.isArray(keys) || keys.length > 250 || keys.some(k => typeof k !== "string" || !/^[a-f0-9]{64}$/.test(k))) return null;
+  return keys;
 }
 
 createServer(async (req, res) => {
@@ -171,10 +173,18 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   const path = req.url || "";
-  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "finance-quota-v10" });
+  if (req.method === "GET" && path === "/healthz" && publicBind) return reply(200, { ok: true, mode: "live", version: "finance-delivery-v11" });
   if (!timingSafeEqual(digest(req.headers.authorization || ""), expected)) return reply(401, {});
   if (req.method === "POST") {
     try {
+      if (path === "/discord-reminders/delivery") {
+        const report = parseDeliveryResult(await parseJson(req, 512));
+        if (!report) return reply(400, {});
+        const { cycleKey, status, timing } = report;
+        await setDoc(doc(firestore,"companies",companyId,"discordReminderDelivery",cycleKey),
+          {status,timing,recordedAt:serverTimestamp()});
+        return reply(200, {ok:true});
+      }
       if (path === "/discord-reminders/settled") {
         const keys = await validatedKeyBatch(req);
         if (!keys) return reply(400, {});
