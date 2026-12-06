@@ -576,3 +576,10 @@ a.collection-contact { display: inline-flex; align-items: center; text-decoratio
 .cash-report-group li { grid-template-columns: minmax(0,1fr) auto; border-top: 1px solid var(--line); padding: 7px 0; }
 .cash-report-group summary > strong, .cash-report-group li > span { white-space: nowrap; }
 .cash-report-empty { margin: 0; font-size: 13px; }
+
+.cash-new-movement { margin-bottom: 16px; }
+.cash-new-movement summary { cursor: pointer; color: var(--blue); font-weight: 700; }
+.cash-new-movement[open] summary { margin-bottom: 14px; }
+.cash-new-movement form { max-width: 660px; }
+.client-collections { margin-top: 16px; }
+.client-collections .panel-heading { flex-wrap: wrap; gap: 8px; }

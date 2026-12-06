@@ -3,7 +3,6 @@ import { EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, si
 import { firebaseAuth, firebaseConfigured } from "./firebase.js";
 import {
   createId,
-  confirmClientRenewal,
   createService,
   createTeamMemberAccount,
   deleteTransaction,
@@ -48,9 +47,10 @@ import { getCompanyBusinessAccess } from "./membership.js";
 import { canManageDiscordDesigner } from "./discordDesignerAccess.js";
 import { useDiscordFinanceActions } from "./discordFinanceActions.js";
 import { MonthlyCashReport } from "./MonthlyCashReport.jsx";
-import { MonthlyClientLinkDialog } from "./MonthlyClientLinkDialog.jsx";
+import { CashMovementDialog, CashMovementEditor } from "./CashMovementEditor.jsx";
+import { cashMovementDate, isCashMovement, renewAndRecordCash, renewalChargeFor, saveCashMovement } from "./cashLedger.js";
 import { ReceiveCollectionDialog } from "./ReceiveCollectionDialog.jsx";
-import { canLinkMonthlyClient, linkMonthlyClient, reportClientIdFor } from "./monthlyClientLink.js";
+import { reportClientIdFor } from "./monthlyClientLink.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { canMarkCollectionReceived, financeWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
 import { subscribeWhatsAppTemplate } from "./whatsAppSettings.js";
@@ -594,7 +594,7 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, can
   );
 }
 
-function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal, canEdit }) {
+function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal, canEdit, discordAccess, whatsAppCompanyId, canReceive, onReceive }) {
   const clients = data.clients.filter((client) => [client.name, client.company, client.email, client.whatsapp, client.discord, client.plan, client.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
   const activeMonthly = data.clients
     .filter((client) => client.status === "ATIVO" || String(client.status).startsWith("PRAZO "))
@@ -612,13 +612,15 @@ function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmR
         <div className="panel-heading"><div><h2>Todos os clientes</h2><p>{clients.length} de {data.clients.length} registros</p></div></div>
         <DataTable columns={["CLIENTE", "DISCORD", "SERVIÇO / CONTRATO", "MENSALIDADE", "ENTRADA", "RENOVAÇÃO", "STATUS", "AÇÕES"]}><ClientRows clients={clients} canEdit={canEdit} onView={onView} onEdit={onEdit} onDelete={onDelete} onConfirmRenewal={onConfirmRenewal} /></DataTable>
       </section>
+      {(discordAccess || whatsAppCompanyId || canReceive) && <ClientCollectionPanel data={data} clients={clients} discordAccess={discordAccess}
+        whatsAppCompanyId={whatsAppCompanyId} onReceive={canReceive ? onReceive : null} />}
     </>
   );
 }
 
-function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, onReceive, onLinkClient, discordAccess, whatsAppCompanyId }) {
+
+function ClientCollectionPanel({ data, clients, discordAccess, whatsAppCompanyId, onReceive }) {
   const discord = useDiscordFinanceActions(discordAccess);
-  const [linkingEntry, setLinkingEntry] = useState(null);
   const [receivingEntry, setReceivingEntry] = useState(null);
   const [whatsApp, setWhatsApp] = useState(null);
   useEffect(() => {
@@ -628,6 +630,47 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
       () => setWhatsApp({ companyId: whatsAppCompanyId, error: true }));
   }, [whatsAppCompanyId]);
   const activeWhatsApp = whatsApp?.companyId === whatsAppCompanyId ? whatsApp : null;
+  const byId = new Map(clients.map(client => [client.id, client]));
+  const open = data.transactions.filter(entry => entry.revenueKind === "monthly" && byId.has(entry.clientId) && canMarkCollectionReceived(entry))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return <section className="panel table-panel client-collections">
+    <div className="panel-heading"><div><h2>Cobranças dos clientes</h2><p>Envie lembretes ou dê baixa sem mudar o vencimento.</p></div>
+      {discordAccess && <button className="button button-secondary" type="button" disabled={discord.disabled}
+        onClick={() => void discord.request("clear")}>Limpar resumo de hoje</button>}
+    </div>
+    {discord.notice && <p className="notice" role="status">{discord.notice}</p>}
+    {activeWhatsApp?.error && <p className="notice" role="status">Modelo do WhatsApp indisponível.</p>}
+    {receivingEntry && onReceive && <ReceiveCollectionDialog key={receivingEntry.id} entry={receivingEntry}
+      onClose={() => setReceivingEntry(null)} onSave={onReceive} />}
+    <DataTable columns={["CLIENTE / COBRANÇA", "VENCIMENTO", "VALOR", "STATUS", "AÇÕES"]}>
+      {open.map(entry => {
+        const client = byId.get(entry.clientId);
+        const whatsAppUrl = financeWhatsAppUrl(entry, client, activeWhatsApp?.text);
+        return <tr key={entry.id}><td><strong className="table-strong">{client.name || client.company}</strong>
+          <small className="receipt-date">{entry.description}</small></td><td>{formatShortDate(entry.date)}</td>
+          <td>{formatCurrency(entry.amount)}</td><td><Status value={entry.status} /></td><td><div className="row-actions">
+                {discordAccess && entry.clientId && entry.revenueKind === "monthly" && canMarkCollectionReceived(entry) &&
+                  <button className="row-action finance-action finance-action-discord" type="button" disabled={discord.disabled}
+                    onClick={() => void discord.request("manual", entry)} aria-label={"Enviar cobrança pelo Discord: " + entry.description} title="Enviar pelo Discord">
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M19.73 4.87a18.1 18.1 0 0 0-4.46-1.38c-.19.34-.42.8-.58 1.16a16.8 16.8 0 0 0-5.38 0c-.16-.37-.39-.82-.58-1.16a18.1 18.1 0 0 0-4.46 1.38C1.45 9.04.68 13.1 1.06 17.1a18.1 18.1 0 0 0 5.47 2.76c.44-.6.83-1.22 1.17-1.89-.64-.24-1.25-.54-1.83-.88l.45-.36c3.53 1.63 7.35 1.63 10.84 0l.45.36c-.58.34-1.2.64-1.84.88.34.67.73 1.3 1.17 1.89a18.1 18.1 0 0 0 5.47-2.76c.45-4.64-.77-8.66-2.68-12.23ZM8.4 14.7c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.85 2.16-1.92 2.16Zm7.2 0c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.84 2.16-1.92 2.16Z" /></svg>
+                  </button>}
+                {whatsAppUrl && <a className="row-action finance-action finance-action-whatsapp" href={whatsAppUrl}
+                  target="_blank" rel="noopener noreferrer" aria-label={"Abrir cobrança no WhatsApp: " + entry.description} title="Abrir no WhatsApp">
+                  <WhatsAppIcon />
+                </a>}
+                {onReceive && canMarkCollectionReceived(entry) && <button className="row-action renewal-confirm finance-action" type="button" onClick={() => setReceivingEntry(entry)} aria-label={"Marcar como recebido: " + entry.description} title="Marcar como recebido">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4 4L19 6" /></svg>
+                </button>}
+
+          </div></td></tr>;
+      })}
+      {!open.length && <tr><td colSpan="5" className="empty-state">Nenhuma mensalidade em aberto para estes clientes.</td></tr>}
+    </DataTable>
+  </section>;
+}
+
+function FinancePage({ data, search, onDelete, onSavePlan, canEdit, canDeleteLinked, onSaveCash }) {
+  const [editingEntry, setEditingEntry] = useState(null);
   const clientsById = useMemo(() => new Map(data.clients.map(client => [client.id, client])), [data.clients]);
   const [draftPlan, setDraftPlan] = useState(() => ({
     savingPercent: data.financePlan?.savingPercent ?? 0,
@@ -635,12 +678,14 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
     investingPercent: data.financePlan?.investingPercent ?? 0,
     investingFixed: data.financePlan?.investingFixed ?? 0,
   }));
-  const transactions = data.transactions.filter((entry) => [entry.description, entry.category, entry.type, entry.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search))).sort((a, b) => b.date.localeCompare(a.date));
-  const income = getRevenueTotal(data.transactions);
-  const expense = data.transactions.filter((item) => item.type === "expense").reduce((total, item) => total + Number(item.amount), 0);
-  const pending = getReceivableTotal(data.transactions);
-  const allocation = getFinanceAllocation(data.transactions, draftPlan);
 
+  const cash = data.transactions.filter(isCashMovement);
+  const transactions = cash.filter(entry => [entry.description, entry.category, entry.type, entry.status, clientsById.get(reportClientIdFor(entry))?.name]
+    .some(value => String(value || "").toLocaleLowerCase("pt-BR").includes(search)))
+    .sort((a, b) => String(cashMovementDate(b)).localeCompare(String(cashMovementDate(a))));
+  const income = cash.filter(item => item.type === "income").reduce((total, item) => total + Number(item.amount), 0);
+  const expense = cash.filter(item => item.type === "expense").reduce((total, item) => total + Number(item.amount), 0);
+  const allocation = getFinanceAllocation(cash, draftPlan);
   function submitPlan(event) {
     event.preventDefault();
     if (!canEdit) return;
@@ -654,60 +699,38 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
 
   return (
     <>
-      <PageHeading title="Financeiro" description="Acompanhe receitas, despesas e valores a receber."
-        action={<div className="row-actions finance-heading-actions">
-          {discordAccess && <button className="button button-secondary" type="button" disabled={discord.disabled}
-            onClick={() => void discord.request("clear")}>Limpar resumo de hoje</button>}
-          {canEdit && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo lançamento</button>}
-        </div>}
-      />
-      {discordAccess && discord.notice && <p className="notice" role="status">{discord.notice}</p>}
-      {canEdit && linkingEntry && <MonthlyClientLinkDialog key={linkingEntry.id} entry={linkingEntry} clients={data.clients}
-        onClose={() => setLinkingEntry(null)} onSave={onLinkClient} />}
-      {canEdit && receivingEntry && <ReceiveCollectionDialog key={receivingEntry.id} entry={receivingEntry}
-        onClose={() => setReceivingEntry(null)} onSave={onReceive} />}
-      {activeWhatsApp?.error && <p className="notice" role="status">Modelo do WhatsApp indisponível. Confira a configuração em Mensagens do WhatsApp.</p>}
+
+      <PageHeading title="Financeiro" description="Acompanhe o que já entrou e saiu do caixa." />
+      {canEdit && editingEntry && <CashMovementDialog key={editingEntry.id} entry={editingEntry}
+        clients={data.clients} onClose={() => setEditingEntry(null)} onSave={onSaveCash} />}
       <section className="finance-summary">
-        <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong><span className="finance-card-note">Inclui mensalidades ativas e receitas recebidas</span></article>
-        <article className="finance-card expense"><span>Despesas registradas</span><strong>{formatCurrency(expense)}</strong></article>
+        <article className="finance-card income"><span>Entradas recebidas</span><strong>{formatCurrency(income)}</strong></article>
+        <article className="finance-card expense"><span>Gastos pagos</span><strong>{formatCurrency(expense)}</strong></article>
         <article className="finance-card"><span>Saldo da operação</span><strong>{formatCurrency(income - expense)}</strong><span className="finance-card-note">Após descontar o total separado: {formatCurrency(allocation.operatingBalance - allocation.total)}</span></article>
         <article className="finance-card allocation-total"><span>Total separado</span><strong>{formatCurrency(allocation.total)}</strong></article>
       </section>
+      {canEdit && <details className="panel cash-new-movement">
+        <summary>Novo lançamento manual</summary>
+        <CashMovementEditor clients={data.clients} onSave={onSaveCash} />
+      </details>}
       <section className="finance-workspace">
         <section className="panel table-panel">
-          <div className="panel-heading"><div><h2>Lançamentos</h2><p>{formatCurrency(pending)} aguardando recebimento</p></div></div>
+          <div className="panel-heading"><div><h2>Lançamentos</h2><p>Somente pagamentos recebidos e gastos pagos</p></div></div>
           <DataTable columns={["DESCRIÇÃO", "CATEGORIA", "DATA", "TIPO", "VALOR", "STATUS", "AÇÕES"]}>
-            {transactions.map((entry) => {
-              const whatsAppUrl = financeWhatsAppUrl(entry, clientsById.get(entry.clientId), activeWhatsApp?.text);
+            {transactions.map(entry => {
               const attributedClient = entry.reportClientId ? clientsById.get(reportClientIdFor(entry)) : null;
               return <tr key={entry.id}>
-              <td><strong className="table-strong">{entry.description}</strong>{attributedClient && <small className="receipt-date">{attributedClient.name || attributedClient.company} · vínculo manual</small>}</td><td>{entry.category}</td><td>{formatShortDate(entry.date)}</td>
-              <td><span className={entry.type === "income" ? "positive" : ""}>{entry.type === "income" ? "Receita" : "Despesa"}</span></td>
-              <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
-              <td><Status value={entry.status} />{entry.receivedDate && <small className="receipt-date">Em {formatShortDate(entry.receivedDate)}</small>}</td><td><div className="row-actions">
-                {canEdit && canLinkMonthlyClient(entry) && <button className="row-action finance-action" type="button"
-                  disabled={!data.clients.length} onClick={() => setLinkingEntry(entry)}
-                  aria-label={(entry.reportClientId ? "Alterar cliente vinculado: " : "Vincular cliente: ") + entry.description}
-                  title={entry.reportClientId ? "Alterar cliente vinculado" : "Vincular cliente"}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
-                </button>}
-                {discordAccess && entry.clientId && entry.revenueKind === "monthly" && canMarkCollectionReceived(entry) &&
-                  <button className="row-action finance-action finance-action-discord" type="button" disabled={discord.disabled}
-                    onClick={() => void discord.request("manual", entry)} aria-label={"Enviar cobrança pelo Discord: " + entry.description} title="Enviar pelo Discord">
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M19.73 4.87a18.1 18.1 0 0 0-4.46-1.38c-.19.34-.42.8-.58 1.16a16.8 16.8 0 0 0-5.38 0c-.16-.37-.39-.82-.58-1.16a18.1 18.1 0 0 0-4.46 1.38C1.45 9.04.68 13.1 1.06 17.1a18.1 18.1 0 0 0 5.47 2.76c.44-.6.83-1.22 1.17-1.89-.64-.24-1.25-.54-1.83-.88l.45-.36c3.53 1.63 7.35 1.63 10.84 0l.45.36c-.58.34-1.2.64-1.84.88.34.67.73 1.3 1.17 1.89a18.1 18.1 0 0 0 5.47-2.76c.45-4.64-.77-8.66-2.68-12.23ZM8.4 14.7c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.85 2.16-1.92 2.16Zm7.2 0c-1.06 0-1.92-.97-1.92-2.16s.85-2.16 1.92-2.16c1.08 0 1.93.98 1.92 2.16 0 1.2-.84 2.16-1.92 2.16Z" /></svg>
-                  </button>}
-                {whatsAppUrl && <a className="row-action finance-action finance-action-whatsapp" href={whatsAppUrl}
-                  target="_blank" rel="noopener noreferrer" aria-label={"Abrir cobrança no WhatsApp: " + entry.description} title="Abrir no WhatsApp">
-                  <WhatsAppIcon />
-                </a>}
-                {canEdit && canMarkCollectionReceived(entry) && <button className="row-action renewal-confirm finance-action" type="button" onClick={() => setReceivingEntry(entry)} aria-label={"Marcar como recebido: " + entry.description} title="Marcar como recebido">
-                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4 4L19 6" /></svg>
-                </button>}
-                {canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={"Excluir lançamento " + entry.description} title="Excluir lançamento">×</button>}
-              </div></td>
-            </tr>;
+                <td><strong className="table-strong">{entry.description}</strong>{attributedClient && <small className="receipt-date">{attributedClient.name || attributedClient.company}</small>}</td>
+                <td>{entry.category}</td><td>{formatShortDate(cashMovementDate(entry))}</td>
+                <td><span className={entry.type === "income" ? "positive" : ""}>{entry.type === "income" ? "Receita" : "Despesa"}</span></td>
+                <td className={entry.type === "income" ? "amount-income" : "amount-expense"}>{entry.type === "income" ? "+" : "−"} {formatCurrency(entry.amount)}</td>
+                <td><Status value={entry.status} /></td><td><div className="row-actions">
+                  {canEdit && <button className="row-action finance-action" type="button" onClick={() => setEditingEntry(entry)} aria-label={"Editar lançamento: " + entry.description} title="Editar lançamento">✎</button>}
+                  {canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={"Excluir lançamento: " + entry.description} title="Excluir lançamento">×</button>}
+                </div></td>
+              </tr>;
             })}
-            {!transactions.length && <tr><td colSpan="7" className="empty-state">{data.transactions.length ? "Nenhum lançamento encontrado." : "Adicione seu primeiro lançamento."}</td></tr>}
+            {!transactions.length && <tr><td colSpan="7" className="empty-state">{cash.length ? "Nenhum lançamento encontrado." : "Nenhuma movimentação de caixa registrada."}</td></tr>}
           </DataTable>
         </section>
         <section className="panel finance-allocation-panel">
@@ -987,6 +1010,7 @@ export default function App() {
   const [editingClient, setEditingClient] = useState(null);
   const [viewingClientId, setViewingClientId] = useState(null);
   const [editingService, setEditingService] = useState(null);
+  const [renewingCollection, setRenewingCollection] = useState(null);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
@@ -1348,10 +1372,31 @@ export default function App() {
 
   function handleConfirmRenewal(client, contractId) {
     if (!businessAccess.editOperations) return;
-    commit((current) => {
-      const next = confirmClientRenewal(current, client.id, contractId);
-      return next === current ? current : addActivity(next, `Renovação de ${client.name} confirmada`);
-    }, "Renovação confirmada. Cliente reativado; cobrança pendente de revisão do Financeiro.");
+    if (!businessAccess.editFinance) return setToast("Peça a um administrador para renovar e registrar o recebimento.");
+    const entry = renewalChargeFor(dataRef.current, client, contractId);
+    if (!entry) return setToast("Não encontrei uma cobrança única para esse contrato. Confira os lançamentos antes de renovar.");
+    const renewal = { entry, clientId: client.id, contractId };
+    if (isCashMovement(entry)) {
+      if (window.confirm("Esta mensalidade já foi recebida. Renovar sem lançar outra entrada?")) {
+        void handleRenewalReceipt(renewal, entry.receivedDate || getDateInDays(0)).catch(error => setToast(error.message));
+      }
+    } else {
+      setRenewingCollection(renewal);
+    }
+  }
+
+  async function handleRenewalReceipt(renewal, date) {
+    if (!businessAccess.editOperations || !businessAccess.editFinance) throw new Error("Seu perfil não pode registrar esta renovação.");
+    const now = new Date();
+    const operation = writeQueueRef.current.then(async () => {
+      await updateData(user.uid, current => addActivity(
+        renewAndRecordCash(current, renewal.clientId, renewal.contractId, renewal.entry, user.uid, date, now),
+        "Renovação confirmada: " + renewal.entry.description,
+      ), "finance");
+      setToast("Renovação confirmada e pagamento registrado no caixa.");
+    });
+    writeQueueRef.current = operation.catch(() => {});
+    await operation;
   }
 
   async function deleteMember(member) {
@@ -1604,14 +1649,13 @@ export default function App() {
   const profile = useMemo(() => getUserProfile(user, data, membership), [user, data, membership]);
   const viewingClient = data?.clients.find((client) => client.id === viewingClientId);
 
-  async function handleLinkMonthlyClient(entry, clientId) {
+  async function handleSaveCash(entry, fields) {
     if (!businessAccess.editFinance) throw new Error("Seu perfil não pode alterar lançamentos.");
     const operation = writeQueueRef.current.then(async () => {
-      const { changed } = await updateData(user.uid, (current) => {
-        const next = linkMonthlyClient(current, entry, clientId);
-        return next === current ? current : addActivity(next, "Cliente vinculado à mensalidade: " + entry.description);
-      }, "finance");
-      setToast(changed ? "Cliente vinculado à mensalidade." : "A mensalidade já está vinculada a esse cliente.");
+      await updateData(user.uid, current => addActivity(
+        saveCashMovement(current, entry, fields), entry ? "Lançamento de caixa atualizado" : "Lançamento de caixa registrado",
+      ), "finance");
+      setToast(entry ? "Lançamento atualizado." : "Lançamento registrado.");
     });
     writeQueueRef.current = operation.catch(() => {});
     await operation;
@@ -1685,10 +1729,16 @@ export default function App() {
           </div>
         </header>
         <main className={`page-content${pageTransition ? ` ${pageTransition}` : ""}`} id="page-content" tabIndex="-1">
+          {renewingCollection && <ReceiveCollectionDialog key={renewingCollection.entry.id} entry={renewingCollection.entry}
+            title="Renovar e registrar pagamento" confirmLabel="Confirmar renovação e recebimento"
+            note="A mensalidade atual entra no caixa e o próximo vencimento é atualizado no contrato."
+            onClose={() => setRenewingCollection(null)} onSave={(_entry, date) => handleRenewalReceipt(renewingCollection, date)} />}
           {visiblePage === "overview" && canViewFinance && <Overview data={{ ...data, activity: [...data.financeActivity || [], ...data.activity].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }} canEdit={businessAccess.editOperations} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
-          {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} />}
-          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} whatsAppCompanyId={canDesignWhatsApp ? membership.companyId : null} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} discordAccess={canDesignDiscord && membership?.companyId === "dvsweb" ? { companyId: membership.companyId, userId: user.uid } : null} onReceive={handleReceiveCollection} onLinkClient={handleLinkMonthlyClient} onNew={() => setDialogType("transaction")} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
-            const allocation = getFinanceAllocation(current.transactions, financePlan);
+          {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} canReceive={businessAccess.editFinance} onReceive={handleReceiveCollection}
+            whatsAppCompanyId={canDesignWhatsApp ? membership.companyId : null}
+            discordAccess={canDesignDiscord && membership?.companyId === "dvsweb" ? { companyId: membership.companyId, userId: user.uid } : null} />}
+          {visiblePage === "finance" && canViewFinance && <FinancePage {...common} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} onSaveCash={handleSaveCash} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
+            const allocation = getFinanceAllocation(current.transactions.filter(isCashMovement), financePlan);
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
           }, "Separação para guardar e investir salva.", "finance")} />}
           {visiblePage === "discord" && canDesignDiscord && <Suspense fallback={<p>Carregando mensagens…</p>}><DiscordMessagePage key={membership.companyId} companyId={membership.companyId} userId={user.uid} /></Suspense>}

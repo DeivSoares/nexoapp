@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatCurrency, formatShortDate, getDateInDays } from "./data.js";
 
-export function ReceiveCollectionDialog({ entry, onClose, onSave }) {
+export function ReceiveCollectionDialog({ entry, onClose, onSave, title = "Marcar como recebido", confirmLabel = "Confirmar recebimento", note = "A data define o mês do caixa. O lançamento e o vencimento continuam os mesmos." }) {
   const today = getDateInDays(0);
   const dialog = useRef(null);
   const [date, setDate] = useState(today);
@@ -33,7 +33,7 @@ export function ReceiveCollectionDialog({ entry, onClose, onSave }) {
     onClick={event => { if (!saving && event.target === event.currentTarget) onClose(); }}>
     <form className="dialog-card" onSubmit={submit}>
       <div className="dialog-heading">
-        <div><span className="eyebrow">FINANCEIRO</span><h2 id="receive-collection-title">Marcar como recebido</h2></div>
+        <div><span className="eyebrow">FINANCEIRO</span><h2 id="receive-collection-title">{title}</h2></div>
         <button className="icon-button dialog-close" type="button" aria-label="Fechar" onClick={onClose} disabled={saving}>×</button>
       </div>
       <p className="security-note"><strong>{entry.description}</strong> · {formatCurrency(entry.amount)} · Vence em {formatShortDate(entry.date)}</p>
@@ -42,11 +42,11 @@ export function ReceiveCollectionDialog({ entry, onClose, onSave }) {
         <input type="date" id="collection-payment-date" value={date} max={today} required disabled={saving}
           onChange={event => { setDate(event.target.value); setError(""); }} />
       </div></div>
-      <p className="security-note">A data define o mês do caixa. O lançamento e o vencimento continuam os mesmos.</p>
+      <p className="security-note">{note}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button className="button button-secondary" type="button" onClick={onClose} disabled={saving}>Cancelar</button>
-        <button className="button button-primary" type="submit" disabled={saving || !date || date > today}>{saving ? "Salvando..." : "Confirmar recebimento"}</button>
+        <button className="button button-primary" type="submit" disabled={saving || !date || date > today}>{saving ? "Salvando..." : confirmLabel}</button>
       </div>
     </form>
   </dialog>;
