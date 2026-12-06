@@ -1,4 +1,5 @@
 import { isReceivedRevenue } from "./data.js";
+import { reportClientIdFor } from "./monthlyClientLink.js";
 
 export function getMonthlyCashReport(transactions, clients, month) {
   const clientsById = new Map(clients.map(client => [client.id, client]));
@@ -9,9 +10,10 @@ export function getMonthlyCashReport(transactions, clients, month) {
     const date = entry.receivedDate || entry.date;
     const amount = Number(entry.amount);
     if (!isReceivedRevenue(entry) || typeof date !== "string" || date.slice(0, 7) !== month || !Number.isFinite(amount)) continue;
-    const linked = Boolean(entry.clientId);
-    const id = linked ? "client:" + entry.clientId : "unlinked";
-    const client = linked ? clientsById.get(entry.clientId) : null;
+    const clientId = reportClientIdFor(entry);
+    const linked = Boolean(clientId);
+    const id = linked ? "client:" + clientId : "unlinked";
+    const client = linked ? clientsById.get(clientId) : null;
     if (!groups.has(id)) groups.set(id, {
       id, name: client?.name || client?.company || (linked ? "Cliente fora do cadastro" : "Sem cliente vinculado"),
       company: client?.name && client.company !== client.name ? client.company : "",
