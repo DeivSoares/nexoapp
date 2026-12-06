@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { collectionQueue, collectionWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
-import { getConfirmedIncome, syncClientRenewalStatuses } from "./data.js";
+import { getConfirmedIncome, getRevenueTotal, syncClientRenewalStatuses } from "./data.js";
+import { getMonthlyCashReport } from "./monthlyCashReport.js";
 import { reconcileApprovedBilling } from "./billingReview.js";
 import { reminderCandidates } from "../discord-reminder-model.mjs";
 
@@ -94,4 +95,24 @@ test("recebimento depois do mês de vencimento entra no caixa do mês da baixa",
   assert.equal(transactions[0].date,old.date);
   assert.equal(getConfirmedIncome(transactions,"2026-11"),0);
   assert.equal(getConfirmedIncome(transactions,"2026-12"),100);
+});
+
+test("baixa antecipada com data real entra em dezembro sem somar a receita duas vezes", () => {
+  const now = new Date(2026,11,6,10);
+  const clients = [{id:"c",name:"Cliente fictício"}];
+  const first = {...monthly,status:"ATIVO",date:"2027-01-05",amount:60};
+  const second = {...first,id:"b",contractId:"second",amount:30};
+  const state = { clients,transactions:[first,second] };
+  const once = markCollectionReceived(state,first,"operador",now,"2026-12-05");
+  const twice = markCollectionReceived(once,second,"operador",now,"2026-12-05");
+  assert.equal(getRevenueTotal(state.transactions),90);
+  assert.equal(getRevenueTotal(twice.transactions),90);
+  assert.equal(getConfirmedIncome(twice.transactions,"2026-12"),90);
+  assert.equal(getConfirmedIncome(twice.transactions,"2027-01"),0);
+  assert.deepEqual(getMonthlyCashReport(twice.transactions,clients,"2026-12").groups.map(group=>[group.name,group.total]),[["Cliente fictício",90]]);
+  assert.deepEqual(twice.transactions.map(row=>[row.date,row.receivedDate]),[["2027-01-05","2026-12-05"],["2027-01-05","2026-12-05"]]);
+  assert.equal(twice.transactions[0].receivedAt,now.toISOString());
+  assert.equal(markCollectionReceived(twice,first,"operador",now,"2026-12-05"),twice);
+  assert.throws(()=>markCollectionReceived(state,first,"operador",now,"2026-12-07"),/data de recebimento válida/);
+  assert.throws(()=>markCollectionReceived(state,first,"operador",now,"2026-11-31"),/data de recebimento válida/);
 });

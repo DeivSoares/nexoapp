@@ -49,6 +49,7 @@ import { canManageDiscordDesigner } from "./discordDesignerAccess.js";
 import { useDiscordFinanceActions } from "./discordFinanceActions.js";
 import { MonthlyCashReport } from "./MonthlyCashReport.jsx";
 import { MonthlyClientLinkDialog } from "./MonthlyClientLinkDialog.jsx";
+import { ReceiveCollectionDialog } from "./ReceiveCollectionDialog.jsx";
 import { canLinkMonthlyClient, linkMonthlyClient, reportClientIdFor } from "./monthlyClientLink.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { canMarkCollectionReceived, financeWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
@@ -618,6 +619,7 @@ function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmR
 function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDeleteLinked, onReceive, onLinkClient, discordAccess, whatsAppCompanyId }) {
   const discord = useDiscordFinanceActions(discordAccess);
   const [linkingEntry, setLinkingEntry] = useState(null);
+  const [receivingEntry, setReceivingEntry] = useState(null);
   const [whatsApp, setWhatsApp] = useState(null);
   useEffect(() => {
     if (!whatsAppCompanyId) return;
@@ -662,9 +664,11 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
       {discordAccess && discord.notice && <p className="notice" role="status">{discord.notice}</p>}
       {canEdit && linkingEntry && <MonthlyClientLinkDialog key={linkingEntry.id} entry={linkingEntry} clients={data.clients}
         onClose={() => setLinkingEntry(null)} onSave={onLinkClient} />}
+      {canEdit && receivingEntry && <ReceiveCollectionDialog key={receivingEntry.id} entry={receivingEntry}
+        onClose={() => setReceivingEntry(null)} onSave={onReceive} />}
       {activeWhatsApp?.error && <p className="notice" role="status">Modelo do WhatsApp indisponível. Confira a configuração em Mensagens do WhatsApp.</p>}
       <section className="finance-summary">
-        <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong></article>
+        <article className="finance-card income"><span>Receitas registradas</span><strong>{formatCurrency(income)}</strong><span className="finance-card-note">Inclui mensalidades ativas e receitas recebidas</span></article>
         <article className="finance-card expense"><span>Despesas registradas</span><strong>{formatCurrency(expense)}</strong></article>
         <article className="finance-card"><span>Saldo da operação</span><strong>{formatCurrency(income - expense)}</strong><span className="finance-card-note">Após descontar o total separado: {formatCurrency(allocation.operatingBalance - allocation.total)}</span></article>
         <article className="finance-card allocation-total"><span>Total separado</span><strong>{formatCurrency(allocation.total)}</strong></article>
@@ -696,7 +700,7 @@ function FinancePage({ data, search, onNew, onDelete, onSavePlan, canEdit, canDe
                   target="_blank" rel="noopener noreferrer" aria-label={"Abrir cobrança no WhatsApp: " + entry.description} title="Abrir no WhatsApp">
                   <WhatsAppIcon />
                 </a>}
-                {canEdit && canMarkCollectionReceived(entry) && <button className="row-action renewal-confirm finance-action" type="button" onClick={() => onReceive(entry)} aria-label={"Marcar como recebido: " + entry.description} title="Marcar como recebido">
+                {canEdit && canMarkCollectionReceived(entry) && <button className="row-action renewal-confirm finance-action" type="button" onClick={() => setReceivingEntry(entry)} aria-label={"Marcar como recebido: " + entry.description} title="Marcar como recebido">
                   <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4 4L19 6" /></svg>
                 </button>}
                 {canEdit && (!entry.clientId || canDeleteLinked) && <button className="row-action" type="button" onClick={() => onDelete(entry)} aria-label={"Excluir lançamento " + entry.description} title="Excluir lançamento">×</button>}
@@ -1613,24 +1617,19 @@ export default function App() {
     await operation;
   }
 
-  async function handleReceiveCollection(entry) {
-    if (!businessAccess.editFinance) return;
-    const client = entry.clientName ? " (" + entry.clientName + ")" : "";
-    const summary = (entry.description || "Cobrança") + client + " · " + formatCurrency(entry.amount);
-    if (!window.confirm("Confirmar o recebimento? " + summary + ", com vencimento em "
-      + formatShortDate(entry.date) + ". A baixa não altera o vencimento do contrato.")) return;
+  async function handleReceiveCollection(entry, receivedDate) {
+    if (!businessAccess.editFinance) throw new Error("Seu perfil não pode registrar pagamentos.");
+    const summary = (entry.description || "Cobrança") + " · " + formatCurrency(entry.amount);
     const receivedAt = new Date();
     const operation = writeQueueRef.current.then(async () => {
       const { changed } = await updateData(user.uid, (current) => {
-        const next = markCollectionReceived(current, entry, user.uid, receivedAt);
+        const next = markCollectionReceived(current, entry, user.uid, receivedAt, receivedDate);
         return next === current ? current : addActivity(next, "Recebimento confirmado: " + summary);
       }, "finance");
       setToast(changed ? "Pagamento registrado. Não serão enviados novos lembretes dessa cobrança." : "Esta cobrança já foi recebida.");
     });
-    writeQueueRef.current = operation.catch((error) => {
-      setToast(error.message || "Não foi possível registrar o pagamento.");
-    });
-    await writeQueueRef.current;
+    writeQueueRef.current = operation.catch(() => {});
+    await operation;
   }
 
   if (!authReady || !user) return <div className="auth-loading" role="status">Verificando acesso...</div>;

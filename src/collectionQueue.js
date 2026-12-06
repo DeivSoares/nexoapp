@@ -24,13 +24,15 @@ export function canMarkCollectionReceived(entry) {
       || (status === "ativo" && entry.revenueKind === "monthly"));
 }
 
-export function markCollectionReceived(data, expected, receivedBy, now = new Date()) {
+export function markCollectionReceived(data, expected, receivedBy, now = new Date(), receivedDate = dayKey(now)) {
   if (!expected?.id || typeof receivedBy !== "string" || !receivedBy) throw new Error("Cobrança ou responsável inválido.");
   const matches = data.transactions.filter(entry => entry.id === expected.id);
   if (matches.length !== 1) throw new Error("A cobrança mudou ou não existe mais. Confira a fila antes de tentar novamente.");
   const [entry] = matches;
   if (isReceivedRevenue(entry)) return data;
-  const receivedDate = dayKey(now);
+  if (!validDate(receivedDate) || receivedDate > dayKey(now)) {
+    throw new Error("Informe uma data de recebimento válida, de hoje ou anterior.");
+  }
   if (!canMarkCollectionReceived(entry) || entry.date !== expected.date
     || Number(entry.amount) !== Number(expected.amount) || entry.clientId !== expected.clientId
     || entry.contractId !== expected.contractId || entry.revenueKind !== expected.revenueKind) {
