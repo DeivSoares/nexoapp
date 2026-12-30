@@ -12,6 +12,7 @@ import {
   formatCurrency,
   formatShortDate,
   getActiveClientServiceCount,
+  getActiveClientMonthlyRevenue,
   getClientContracts,
   getFinanceAllocation,
   getDateInDays,
@@ -633,9 +634,7 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, can
 
 function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal, onCancelContract, canEdit, discordAccess, whatsAppCompanyId, canReceive, onReceive }) {
   const clients = data.clients.filter((client) => [client.name, client.company, client.email, client.whatsapp, client.discord, client.plan, client.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
-  const activeMonthly = data.clients
-    .filter((client) => client.status === "ATIVO" || String(client.status).startsWith("PRAZO "))
-    .reduce((total, client) => total + Number(client.monthly), 0);
+  const activeMonthly = getActiveClientMonthlyRevenue(data.clients);
   return (
     <>
       <PageHeading title="Clientes" description="Gerencie seus clientes, contratos e renovações." action={canEdit && <button className="button button-primary" type="button" onClick={onNew}><span className="button-symbol">+</span> Novo cliente</button>} />

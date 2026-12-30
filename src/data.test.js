@@ -4,6 +4,7 @@ import {
   confirmClientRenewal,
   deleteTransaction,
   getActiveClientServiceCount,
+  getActiveClientMonthlyRevenue,
   getClientRenewalStatus,
   getClientStatusChoices,
   getFinanceAllocation,
@@ -418,6 +419,18 @@ test("counts active services from every client contract and excludes inactive co
   ];
 
   assert.equal(getActiveClientServiceCount(clients), 3);
+});
+
+test("recurring revenue excludes cancelled and expired contracts within active clients", () => {
+  const customer = withClientContracts(client, [
+    { id: "active", status: "ATIVO", monthly: 250 },
+    { id: "renewal-due", status: "PRAZO 5 DIAS", monthly: 100 },
+    { id: "cancelled", status: "CANCELADO", monthly: 80 },
+    { id: "expired", status: "EXPIRADO", monthly: 50 },
+  ]);
+
+  assert.equal(customer.status, "ATIVO");
+  assert.equal(getActiveClientMonthlyRevenue([customer]), 350);
 });
 
 test("calculates saving and investing from the positive operating balance plus fixed values", () => {

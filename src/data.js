@@ -250,10 +250,18 @@ export function replaceClientContract(client, contractId, updatedContract) {
 }
 
 export function getActiveClientServiceCount(clients) {
-  return clients.reduce((total, client) => total + getClientContracts(client).filter((contract) => {
-    const status = String(contract.status || CLIENT_ACTIVE).toLocaleUpperCase("pt-BR");
-    return status === CLIENT_ACTIVE || status.startsWith("PRAZO ");
-  }).length, 0);
+  return clients.reduce((total, client) => total + getClientContracts(client).filter(isActiveClientContract).length, 0);
+}
+
+export function getActiveClientMonthlyRevenue(clients) {
+  return clients.reduce((total, client) => total + getClientContracts(client)
+    .filter(isActiveClientContract)
+    .reduce((clientTotal, contract) => clientTotal + Number(contract.monthly || 0), 0), 0);
+}
+
+function isActiveClientContract(contract) {
+  const status = String(contract.status || CLIENT_ACTIVE).toLocaleUpperCase("pt-BR");
+  return status === CLIENT_ACTIVE || status.startsWith("PRAZO ");
 }
 
 export function withClientContracts(client, contracts) {
