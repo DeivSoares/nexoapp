@@ -39,7 +39,7 @@ test("supports a client record without any service contract", () => {
   const customer = withClientContracts({ ...client, contracts: undefined }, []);
 
   assert.deepEqual(getClientContracts(customer), []);
-  assert.equal(customer.status, "SEM SERVIÇO");
+  assert.equal(customer.status, "Inativo");
   assert.equal(customer.monthly, 0);
   assert.equal(getActiveClientServiceCount([customer]), 0);
 });

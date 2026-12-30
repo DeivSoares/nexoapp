@@ -221,7 +221,7 @@ const RENEWAL_WINDOW_DAYS = 10;
 const CLIENT_CANCELLED = "CANCELADO";
 const CLIENT_EXPIRED = "EXPIRADO";
 const CLIENT_ACTIVE = "ATIVO";
-const CLIENT_NO_SERVICE = "SEM SERVIÇO";
+const CLIENT_NO_SERVICE = "Inativo";
 
 export function getClientContracts(client) {
   if (Array.isArray(client.contracts)) return client.contracts;
