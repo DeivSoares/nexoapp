@@ -30,6 +30,7 @@ import {
   loadPlatformAdminTeamMembers,
   removeClientRevenue,
   replaceClientContract,
+  setClientContractCancellation,
   syncClientRevenue,
   syncClientRenewalStatuses,
   subscribeData,
@@ -56,6 +57,7 @@ import { reportClientIdFor } from "./monthlyClientLink.js";
 import { RenewalNotifications } from "./RenewalNotifications.jsx";
 import { canMarkCollectionReceived, financeWhatsAppUrl, markCollectionReceived } from "./collectionQueue.js";
 import { subscribeWhatsAppTemplate } from "./whatsAppSettings.js";
+import { LegalLinks } from "./Legal.jsx";
 import WhatsAppIcon from "./WhatsAppIcon.jsx";
 import ascendMark from "./assets/ascend-mark.svg";
 
@@ -84,6 +86,7 @@ function getAccountAuthError(error) {
 const pages = {
   overview: "Visão geral",
   clients: "Clientes",
+  sales: "Cadastrar venda",
   finance: "Financeiro",
   discord: "Mensagens do Discord",
   whatsapp: "Mensagens do WhatsApp",
@@ -94,7 +97,7 @@ const pages = {
 function getSavedTheme() {
   const savedTheme = window.localStorage.getItem(themeStorageKey)
     || window.localStorage.getItem(legacyThemeStorageKey);
-  return savedTheme === "dark" ? "dark" : "light";
+  return savedTheme === "light" ? "light" : "dark";
 }
 
 function Status({ value }) {
@@ -120,6 +123,7 @@ function PersonCell({ person, subtitle, tone = "avatar-blue" }) {
 
 function ClientServiceCell({ client }) {
   const contracts = getClientContracts(client);
+  if (!contracts.length) return <span className="client-service-cell">Sem serviço cadastrado</span>;
   if (contracts.length > 1) return <span>Múltiplos Serviços</span>;
   const contract = contracts[0];
   return <span className="client-service-cell">{contract.plan || "—"}{contract.serviceType && <small>{contract.serviceType}</small>}</span>;
@@ -138,7 +142,7 @@ function Metric({ title, value, icon, note, tone = "" }) {
 function PageHeading({ title, description, action }) {
   return (
     <div className="page-heading">
-      <div><span className="eyebrow">NEXO / GESTÃO</span><h1>{title}</h1><p>{description}</p></div>
+      <div><span className="eyebrow">ASCEND / GESTÃO</span><h1>{title}</h1><p>{description}</p></div>
       {action}
     </div>
   );
@@ -178,7 +182,7 @@ function ActivityList({ activity, transactions, limit = 4 }) {
   );
 }
 
-function ClientRows({ clients, onView, onEdit, onDelete, onConfirmRenewal, canEdit }) {
+function ClientRows({ clients, onView, onEdit, onDelete, onConfirmRenewal, onCancelContract, canEdit }) {
   if (!clients.length) return <tr><td colSpan="8" className="empty-state">Nenhum cliente encontrado.</td></tr>;
   return clients.map((client) => (
     <tr
@@ -211,6 +215,14 @@ function ClientRows({ clients, onView, onEdit, onDelete, onConfirmRenewal, canEd
         {getClientContracts(client).filter((contract) => Number(contract.monthly) > 0 && isRenewalDue(contract)).map((contract) => (
           <button className="row-action renewal-confirm" type="button" key={contract.id} onClick={() => onConfirmRenewal(client, contract.id)} aria-label={`Confirmar renovação de ${client.name} — ${contract.plan}`} title={`Confirmar renovação: ${contract.plan}`}>✓</button>
         ))}
+        {getClientContracts(client).map((contract) => !["CANCELADO", "SEM SERVIÇO"].includes(String(contract.status || "").toLocaleUpperCase("pt-BR")) && (
+          <button className="row-action" type="button" key={`cancel-${contract.id}`}
+            onClick={() => onCancelContract(client, contract)}
+            aria-label={contract.cancellationScheduledFor ? `Manter serviço ${contract.plan} de ${client.name}` : `Agendar cancelamento de ${contract.plan} para ${client.name}`}
+            title={contract.cancellationScheduledFor ? `Desfazer cancelamento agendado: ${contract.plan}` : `Cancelar na próxima renovação: ${contract.plan}`}>
+            {contract.cancellationScheduledFor ? "↶" : "⊘"}
+          </button>
+        ))}
         <button className="row-action" type="button" onClick={() => onEdit(client, "contract")} aria-label={`Adicionar serviço para ${client.name}`} title="Adicionar serviço">+</button>
         <button className="row-action" type="button" onClick={() => onEdit(client)} aria-label={`Editar ${client.name}`} title="Editar cliente">✎</button>
         <button className="row-action" type="button" onClick={() => onDelete(client)} aria-label={`Excluir ${client.name}`} title="Excluir cliente">×</button>
@@ -238,9 +250,10 @@ function Field({ label, name, type = "text", choices, full = false, placeholder,
   );
 }
 
-function EntryDialog({ type, services = [], client, service, onClose, onSave, platformAdmin = false, currentCompanyId = "" }) {
+function EntryDialog({ type, services = [], clients = [], client, service, onClose, onSave, platformAdmin = false, currentCompanyId = "" }) {
   const dialogRef = useRef(null);
   const [transactionType, setTransactionType] = useState("Receita");
+  const [saleClientId, setSaleClientId] = useState("__new__");
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const contracts = client ? getClientContracts(client) : [];
@@ -285,7 +298,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
       fields: <>
         <Field label="Nome do cliente" name="name" full placeholder="Ex.: Mariana Costa" defaultValue={client?.name} />
         <Field label="URL da imagem" name="photoUrl" type="url" full placeholder="https://exemplo.com/imagem.jpg" defaultValue={client?.photoUrl} required={false} />
-        <Field label="Empresa" name="company" placeholder="Nome do negócio" defaultValue={client?.company} />
+        <Field label="Empresa" name="company" placeholder="Nome do negócio" defaultValue={client?.company} required={false} />
         <Field label="E-mail" name="email" type="email" placeholder="cliente@email.com" defaultValue={client?.email} required={false} />
         <Field label="WhatsApp" name="whatsapp" type="tel" placeholder="Ex.: +55 11 99999-9999" defaultValue={client?.whatsapp} required={false} />
         <Field label="Discord (usuário)" name="discord" placeholder="Ex.: usuario" defaultValue={client?.discord} required={false} />
@@ -293,13 +306,33 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
           choices={[{value:"",label:"Selecione um serviço do cliente",disabled:true}, ...contracts.map((item,index) => ({
             value:item.id, label:(index + 1) + ". " + (item.plan || "Serviço") + " · " + (item.status || "ATIVO") + (item.renewal ? " · " + formatShortDate(item.renewal) : ""),
           }))]} onChange={event => { setEditingContractId(event.target.value); setSubmitError(""); }} />}
-        {(!choosingContract || selectedContract) && <Fragment key={selectedContract?.id || "new-contract"}>
+        {selectedContract && <Fragment key={selectedContract.id}>
           <Field label="Serviço / contrato" name="serviceId" choices={clientServiceChoices} full defaultValue={matchedClientService?.id || (selectedContract ? "__existing__" : "")} onChange={applyServicePrices} />
           <Field label="Mensalidade (R$)" name="monthly" type="number" min="0" step="0.01" defaultValue={selectedContract?.monthly} />
           <Field label="Valor fixo / de entrada (R$)" name="entryAmount" type="number" min="0" step="0.01" defaultValue={selectedContract?.entryAmount ?? 0} required={false} />
           <Field label="Próxima renovação" name="renewal" type="date" defaultValue={selectedContract?.renewal ?? getDateInDays(30)} disabled={selectedContract?.status === "EXPIRADO"} />
           <Field label="Status" name="status" choices={clientStatusChoices} defaultValue={selectedContract?.status ?? "ATIVO"} />
         </Fragment>}
+      </>,
+    },
+    sale: {
+      title: "Cadastrar venda",
+      fields: <>
+        <Field label="Cliente" name="clientId" choices={[
+          { value: "__new__", label: "Cadastrar novo cliente" },
+          ...clients.map((item) => ({ value: item.id, label: `${item.name}${item.company ? ` · ${item.company}` : ""}` })),
+        ]} full defaultValue="__new__" onChange={(event) => setSaleClientId(event.target.value)} />
+        {saleClientId === "__new__" && <>
+          <Field label="Nome do cliente" name="name" full placeholder="Ex.: Mariana Costa" />
+          <Field label="Empresa" name="company" placeholder="Nome do negócio" required={false} />
+          <Field label="E-mail" name="email" type="email" placeholder="cliente@email.com" required={false} />
+          <Field label="WhatsApp" name="whatsapp" type="tel" placeholder="Ex.: +55 11 99999-9999" required={false} />
+          <Field label="Discord (usuário)" name="discord" placeholder="Ex.: usuario" required={false} />
+        </>}
+        <Field label="Serviço / contrato" name="serviceId" choices={[{ value: "", label: services.length ? "Selecione um serviço" : "Nenhum serviço cadastrado", disabled: true }, ...services.map((item) => ({ value: item.id, label: item.name }))]} full defaultValue="" onChange={applyServicePrices} />
+        <Field label="Mensalidade (R$)" name="monthly" type="number" min="0" step="0.01" defaultValue={0} />
+        <Field label="Valor fixo / de entrada (R$)" name="entryAmount" type="number" min="0" step="0.01" defaultValue={0} required={false} />
+        <Field label="Próxima renovação" name="renewal" type="date" defaultValue={getDateInDays(30)} />
       </>,
     },
     contract: {
@@ -309,7 +342,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
         <Field label="Mensalidade (R$)" name="monthly" type="number" min="0" step="0.01" defaultValue={0} />
         <Field label="Valor fixo / de entrada (R$)" name="entryAmount" type="number" min="0" step="0.01" defaultValue={0} required={false} />
         <Field label="Próxima renovação" name="renewal" type="date" defaultValue={getDateInDays(30)} />
-        <Field label="Status" name="status" choices={["ATIVO", "CANCELADO"]} defaultValue="ATIVO" />
+        <Field label="Status" name="status" choices={["ATIVO"]} defaultValue="ATIVO" />
       </>,
     },
     transaction: {
@@ -350,7 +383,7 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (type === "client" && client && !selectedContract) return;
+    if (type === "client" && client && choosingContract && !selectedContract) return;
     setSaving(true);
     setSubmitError("");
     try {
@@ -372,11 +405,11 @@ function EntryDialog({ type, services = [], client, service, onClose, onSave, pl
         </div>
         <div className="dialog-fields">{config.fields}</div>
         {type === "member" && <p className="security-note">O usuário entrará pelo nome de usuário e senha. A senha não será salva nos dados da equipe.{platformAdmin ? " Informe o ID da empresa; deixe o ID atual para criar na sua empresa." : ""}</p>}
-        {(type === "client" || type === "contract") && !services.length && <p className="security-note">Cadastre um serviço na aba Serviços antes de adicionar um cliente.</p>}
+        {(type === "contract" || type === "sale") && !services.length && <p className="security-note">Cadastre um serviço na aba Serviços antes de registrar uma venda.</p>}
         {submitError && <p className="form-error" role="alert">{submitError}</p>}
         <div className="dialog-actions">
           <button className="button button-secondary" type="button" onClick={onClose} disabled={saving}>Cancelar</button>
-          <button className="button button-primary" type="submit" disabled={saving || (choosingContract && !selectedContract)}>{saving ? "Salvando..." : type === "member" ? "Criar usuário" : "Salvar"}</button>
+          <button className="button button-primary" type="submit" disabled={saving || (choosingContract && !selectedContract) || (type === "sale" && !services.length)}>{saving ? "Salvando..." : type === "member" ? "Criar usuário" : type === "sale" ? "Cadastrar venda" : "Salvar"}</button>
         </div>
       </form>
     </dialog>
@@ -435,8 +468,10 @@ function ClientDetailsDialog({ client, onClose, reminderAccess }) {
                     <div><small>Entrada</small><strong>{formatCurrency(contract.entryAmount)}</strong></div>
                     <div><small>Próxima renovação</small><strong>{formatShortDate(contract.renewal)}</strong></div>
                   </div>
+                  {contract.cancellationScheduledFor && <p className="security-note">Cancelamento agendado para {formatShortDate(contract.cancellationScheduledFor)}. O serviço segue ativo até essa data.</p>}
                 </article>
               ))}
+              {!contracts.length && <p className="empty-state">Cliente cadastrado sem serviços ativos.</p>}
             </div>
           </section>
         </div>
@@ -596,7 +631,7 @@ function Overview({ data, userName, onNavigate, onNewClient, onDeleteClient, can
   );
 }
 
-function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal, canEdit, discordAccess, whatsAppCompanyId, canReceive, onReceive }) {
+function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmRenewal, onCancelContract, canEdit, discordAccess, whatsAppCompanyId, canReceive, onReceive }) {
   const clients = data.clients.filter((client) => [client.name, client.company, client.email, client.whatsapp, client.discord, client.plan, client.status].some((value) => String(value || "").toLocaleLowerCase("pt-BR").includes(search)));
   const activeMonthly = data.clients
     .filter((client) => client.status === "ATIVO" || String(client.status).startsWith("PRAZO "))
@@ -612,12 +647,37 @@ function ClientsPage({ data, search, onNew, onView, onEdit, onDelete, onConfirmR
       </section>
       <section className="panel table-panel">
         <div className="panel-heading"><div><h2>Todos os clientes</h2><p>{clients.length} de {data.clients.length} registros</p></div></div>
-        <DataTable columns={["CLIENTE", "DISCORD", "SERVIÇO / CONTRATO", "MENSALIDADE", "ENTRADA", "RENOVAÇÃO", "STATUS", "AÇÕES"]}><ClientRows clients={clients} canEdit={canEdit} onView={onView} onEdit={onEdit} onDelete={onDelete} onConfirmRenewal={onConfirmRenewal} /></DataTable>
+        <DataTable columns={["CLIENTE", "DISCORD", "SERVIÇO / CONTRATO", "MENSALIDADE", "ENTRADA", "RENOVAÇÃO", "STATUS", "AÇÕES"]}><ClientRows clients={clients} canEdit={canEdit} onView={onView} onEdit={onEdit} onDelete={onDelete} onConfirmRenewal={onConfirmRenewal} onCancelContract={onCancelContract} /></DataTable>
       </section>
       {(discordAccess || whatsAppCompanyId || canReceive) && <ClientCollectionPanel data={data} clients={clients} discordAccess={discordAccess}
         whatsAppCompanyId={whatsAppCompanyId} onReceive={canReceive ? onReceive : null} />}
     </>
   );
+}
+
+function SalesPage({ data, canEdit, onNewSale }) {
+  const sales = data.clients.flatMap((client) => getClientContracts(client).map((contract) => ({ client, contract })))
+    .sort((a, b) => String(b.contract.renewal || "").localeCompare(String(a.contract.renewal || "")));
+  return <>
+    <PageHeading title="Cadastrar venda" description="Registre um serviço para um cliente existente ou cadastre um novo cliente durante a venda."
+      action={canEdit && <button className="button button-primary" type="button" onClick={onNewSale}><span className="button-symbol">+</span> Nova venda</button>} />
+    <section className="metric-grid">
+      <Metric title="Vendas / serviços" value={sales.length} icon="⌘" note="Serviços vinculados a clientes" />
+      <Metric title="Clientes cadastrados" value={data.clients.length} icon="◎" note="Inclui clientes sem serviço ativo" tone="green" />
+      <Metric title="Serviços ativos" value={sales.filter(({ contract }) => contract.status === "ATIVO" || String(contract.status).startsWith("PRAZO ")).length} icon="✓" note="Contratos em andamento" tone="orange" />
+    </section>
+    <section className="panel table-panel">
+      <div className="panel-heading"><div><h2>Vendas registradas</h2><p>Histórico dos serviços vinculados aos clientes</p></div></div>
+      <DataTable columns={["CLIENTE", "SERVIÇO", "MENSALIDADE", "PRÓXIMA RENOVAÇÃO", "STATUS"]}>
+        {sales.map(({ client, contract }) => <tr key={`${client.id}-${contract.id}`}>
+          <td><PersonCell person={client} subtitle={client.company} /></td>
+          <td><span className="client-service-cell">{contract.plan || "—"}{contract.cancellationScheduledFor && <small>Cancelamento agendado para {formatShortDate(contract.cancellationScheduledFor)}</small>}</span></td>
+          <td>{formatCurrency(contract.monthly)}</td><td>{formatShortDate(contract.renewal)}</td><td><Status value={contract.status} /></td>
+        </tr>)}
+        {!sales.length && <tr><td colSpan="5" className="empty-state">Nenhuma venda registrada. Clientes podem ser cadastrados sem um serviço ativo.</td></tr>}
+      </DataTable>
+    </section>
+  </>;
 }
 
 
@@ -1201,7 +1261,7 @@ export default function App() {
     const normalizedName = values.name?.trim();
     const maySave = type === "member" ? businessAccess.admin || platformAdmin
       : type === "transaction" ? businessAccess.editFinance
-      : ["client", "contract", "service"].includes(type) && businessAccess.editOperations;
+      : ["client", "contract", "sale", "service"].includes(type) && businessAccess.editOperations;
     if (!maySave) throw new Error("Seu perfil não pode alterar estes dados.");
     if (type === "member") {
       const member = {
@@ -1255,6 +1315,44 @@ export default function App() {
     }
 
     commit((current) => {
+      if (type === "sale") {
+        const selectedService = current.services.find((item) => item.id === values.serviceId);
+        if (!selectedService) throw new Error("Selecione um serviço válido para esta venda.");
+        const existingClient = values.clientId === "__new__"
+          ? null
+          : current.clients.find((item) => item.id === values.clientId);
+        if (values.clientId !== "__new__" && !existingClient) throw new Error("O cliente selecionado não está mais cadastrado.");
+        const saleClient = existingClient || withClientContracts({
+          id: createId("c"),
+          name: normalizedName,
+          company: values.company.trim(),
+          email: values.email.trim(),
+          whatsapp: values.whatsapp.trim(),
+          discord: values.discord.trim(),
+          initials: normalizedName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase(),
+        }, []);
+        const contract = {
+          id: createId("ct"),
+          serviceId: selectedService.id,
+          plan: selectedService.name,
+          serviceType: selectedService.type,
+          monthly: Number(values.monthly),
+          entryAmount: Number(values.entryAmount || 0),
+          renewal: values.renewal,
+          status: getClientRenewalStatus({ renewal: values.renewal, status: "ATIVO" }),
+          revenueExclusions: [],
+        };
+        const savedClient = withClientContracts(saleClient, [...getClientContracts(saleClient), contract]);
+        const clients = existingClient
+          ? current.clients.map((entry) => entry.id === existingClient.id ? savedClient : entry)
+          : [...current.clients, savedClient];
+        const next = {
+          ...current,
+          clients,
+          transactions: syncClientRevenue(current.transactions, savedClient),
+        };
+        return addActivity(next, `Venda de ${contract.plan} cadastrada para ${savedClient.name}`);
+      }
       if (type === "contract") {
         const selectedService = dataRef.current?.services.find((service) => service.id === values.serviceId);
         if (!clientToUpdate || !selectedService) throw new Error("Selecione um serviço válido para este cliente.");
@@ -1281,25 +1379,10 @@ export default function App() {
         return addActivity(next, `Serviço ${addedContract.plan} adicionado para ${clientToUpdate.name}`);
       }
       if (type === "client") {
-        const selectedService = dataRef.current?.services.find((service) => service.id === values.serviceId);
         const latestClient = clientToUpdate ? current.clients.find(item => item.id === clientToUpdate.id) : null;
         if (clientToUpdate && !latestClient) throw new Error("O cliente não está mais cadastrado.");
         const oldContract = latestClient && getClientContracts(latestClient).find(item => item.id === contractToUpdateId);
-        if (latestClient && !oldContract) throw new Error("O serviço selecionado não está mais vinculado ao cliente.");
-        const editedContract = {
-          ...oldContract,
-          id: oldContract?.id || createId("ct"),
-          serviceId: selectedService?.id || oldContract?.serviceId || "",
-          plan: selectedService?.name || oldContract?.plan || "",
-          serviceType: selectedService?.type || oldContract?.serviceType || "",
-          monthly: Number(values.monthly),
-          entryAmount: Number(values.entryAmount || 0),
-          renewal: values.renewal || oldContract?.renewal || "",
-          status: getClientRenewalStatus({
-            renewal: values.renewal || oldContract?.renewal,
-            status: values.status || oldContract?.status,
-          }),
-        };
+        if (latestClient && contractToUpdateId && !oldContract) throw new Error("O serviço selecionado não está mais vinculado ao cliente.");
         const clientFields = {
           ...latestClient,
           ...values,
@@ -1311,9 +1394,26 @@ export default function App() {
           discord: values.discord.trim(),
           initials: normalizedName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase(),
         };
-        const savedClient = latestClient
-          ? replaceClientContract({ ...clientFields, contracts: getClientContracts(latestClient) }, contractToUpdateId, editedContract)
-          : withClientContracts(clientFields, [editedContract]);
+        let savedClient = latestClient
+          ? { ...clientFields, contracts: getClientContracts(latestClient) }
+          : withClientContracts(clientFields, []);
+        if (oldContract) {
+          const selectedService = dataRef.current?.services.find((service) => service.id === values.serviceId);
+          const editedContract = {
+            ...oldContract,
+            serviceId: selectedService?.id || oldContract.serviceId || "",
+            plan: selectedService?.name || oldContract.plan || "",
+            serviceType: selectedService?.type || oldContract.serviceType || "",
+            monthly: Number(values.monthly),
+            entryAmount: Number(values.entryAmount || 0),
+            renewal: values.renewal || oldContract.renewal || "",
+            status: getClientRenewalStatus({
+              renewal: values.renewal || oldContract.renewal,
+              status: values.status || oldContract.status,
+            }),
+          };
+          savedClient = replaceClientContract(savedClient, contractToUpdateId, editedContract);
+        }
         const clients = clientToUpdate
           ? current.clients.map((entry) => entry.id === clientToUpdate.id ? savedClient : entry)
           : [...current.clients, savedClient];
@@ -1338,6 +1438,7 @@ export default function App() {
       return addActivity(next, `${normalizedName} foi adicionado à equipe`);
     }, ({
       client: clientToUpdate ? "Cliente atualizado com sucesso." : "Cliente cadastrado com sucesso.",
+      sale: "Venda cadastrada com sucesso.",
       contract: "Serviço adicionado ao cliente com sucesso.",
       transaction: "Lançamento adicionado com sucesso.",
       service: "Serviço cadastrado com sucesso.",
@@ -1388,6 +1489,23 @@ export default function App() {
     } else {
       setRenewingCollection(renewal);
     }
+  }
+
+  function handleContractCancellation(client, contract) {
+    if (!businessAccess.editOperations) return;
+    const cancelAtRenewal = !contract.cancellationScheduledFor;
+    if (cancelAtRenewal && !contract.renewal) return setToast("Defina a próxima renovação do serviço antes de agendar o cancelamento.");
+    const question = cancelAtRenewal
+      ? `Agendar o cancelamento de "${contract.plan}" para ${formatShortDate(contract.renewal)}? O serviço continuará ativo até essa data.`
+      : `Desfazer o cancelamento agendado de "${contract.plan}"?`;
+    if (!window.confirm(question)) return;
+    commit((current) => {
+      const next = setClientContractCancellation(current, client.id, contract.id, cancelAtRenewal);
+      return addActivity(next, cancelAtRenewal
+        ? `Cancelamento de ${contract.plan} agendado para ${client.name}`
+        : `Cancelamento de ${contract.plan} desfeito para ${client.name}`,
+        cancelAtRenewal ? "orange" : "green");
+    }, cancelAtRenewal ? "Cancelamento agendado para a próxima renovação." : "Cancelamento agendado removido.");
   }
 
   async function handleRenewalReceipt(renewal, date, proofUrl) {
@@ -1705,6 +1823,7 @@ export default function App() {
           {canViewFinance && <button className={`nav-item${currentPage === "overview" ? " is-active" : ""}`} type="button" data-page="overview" aria-current={currentPage === "overview" ? "page" : undefined} onClick={() => navigate("overview")}><span className="nav-icon" aria-hidden="true">⌂</span><span>Visão geral</span></button>}
           <div className="nav-section-label">GESTÃO</div>
           <button className={`nav-item${currentPage === "clients" ? " is-active" : ""}`} type="button" data-page="clients" aria-current={currentPage === "clients" ? "page" : undefined} onClick={() => navigate("clients")}><span className="nav-icon" aria-hidden="true">◎</span><span>Clientes</span><span className="nav-count">{data.clients.length}</span></button>
+          <button className={`nav-item${currentPage === "sales" ? " is-active" : ""}`} type="button" data-page="sales" aria-current={currentPage === "sales" ? "page" : undefined} onClick={() => navigate("sales")}><span className="nav-icon" aria-hidden="true">＋</span><span>Cadastrar venda</span></button>
           {canViewFinance && <button className={`nav-item${currentPage === "finance" ? " is-active" : ""}`} type="button" data-page="finance" aria-current={currentPage === "finance" ? "page" : undefined} onClick={() => navigate("finance")}><span className="nav-icon" aria-hidden="true">R$</span><span>Financeiro</span></button>}
           {canDesignDiscord && <button className={`nav-item${currentPage === "discord" ? " is-active" : ""}`} type="button" data-page="discord" aria-current={currentPage === "discord" ? "page" : undefined} onClick={() => navigate("discord")}><span className="nav-icon" aria-hidden="true">✉</span><span>Mensagens do Discord</span></button>}
           {canDesignWhatsApp && <button className={`nav-item${currentPage === "whatsapp" ? " is-active" : ""}`} type="button" data-page="whatsapp" aria-current={currentPage === "whatsapp" ? "page" : undefined} onClick={() => navigate("whatsapp")}><span className="nav-icon" aria-hidden="true"><WhatsAppIcon /></span><span>Mensagens do WhatsApp</span></button>}
@@ -1739,9 +1858,14 @@ export default function App() {
             note="A mensalidade atual entra no caixa e o próximo vencimento é atualizado no contrato."
             onClose={() => setRenewingCollection(null)} onSave={(_entry, date, proofUrl) => handleRenewalReceipt(renewingCollection, date, proofUrl)} />}
           {visiblePage === "overview" && canViewFinance && <Overview data={{ ...data, activity: [...data.financeActivity || [], ...data.activity].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }} canEdit={businessAccess.editOperations} userName={user.displayName || user.email?.split("@")[0]} onNavigate={navigate} onNewClient={() => setDialogType("client")} onDeleteClient={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} />}
-          {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um cliente."); setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} canReceive={businessAccess.editFinance} onReceive={handleReceiveCollection}
+          {visiblePage === "clients" && <ClientsPage {...common} canEdit={businessAccess.editOperations} onNew={() => { setEditingClient(null); setDialogType("client"); }} onView={(client) => setViewingClientId(client.id)} onEdit={(client, dialog = "client") => { if (dialog === "contract" && !data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de adicionar um contrato."); setEditingClient(client); setDialogType(dialog); }} onDelete={(client) => deleteItem("clients", client, `Excluir o cliente ${client.name}?`)} onConfirmRenewal={handleConfirmRenewal} canReceive={businessAccess.editFinance} onReceive={handleReceiveCollection}
+            onCancelContract={handleContractCancellation}
             whatsAppCompanyId={canDesignWhatsApp ? membership.companyId : null}
             discordAccess={canDesignDiscord && membership?.companyId === "dvsweb" ? { companyId: membership.companyId, userId: user.uid } : null} />}
+          {currentPage === "sales" && <SalesPage data={data} canEdit={businessAccess.editOperations} onNewSale={() => {
+            if (!data.services.length) return setToast("Cadastre um serviço na aba Serviços antes de registrar uma venda.");
+            setDialogType("sale");
+          }} />}
           {visiblePage === "finance" && canViewFinance && <FinancePage {...common} canEdit={businessAccess.editFinance} canDeleteLinked={businessAccess.admin} onSaveCash={handleSaveCash} onDelete={(entry) => deleteItem("transactions", entry, `Excluir o lançamento "${entry.description}"?${entry.clientId ? " A cobrança atual será removida; o cliente continuará cadastrado." : ""}`)} onSavePlan={(financePlan) => commit((current) => {
             const allocation = getFinanceAllocation(current.transactions.filter(isCashMovement), financePlan);
             return addActivity({ ...current, financePlan }, `Separação definida: Guardar ${formatCurrency(allocation.saving)} · Investir ${formatCurrency(allocation.investing)}`);
@@ -1763,9 +1887,9 @@ export default function App() {
             onToggleGlobalTeam={toggleGlobalTeam}
           />}
         </main>
-        <footer className="page-footer"><span>Ascend Gestão</span><span>Uma operação mais conectada.</span></footer>
+        <footer className="page-footer"><span>© {new Date().getFullYear()} DvS Web · operação virtual · sem CNPJ</span><LegalLinks cancellation refund /></footer>
       </div>
-      {dialogType && <EntryDialog key={`${dialogType}-${editingClient?.id || editingService?.id || "new"}`} type={dialogType} services={data.services} client={dialogType === "client" || dialogType === "contract" ? editingClient : null} service={dialogType === "service" ? editingService : null} onClose={() => { setDialogType(""); setEditingClient(null); setEditingService(null); }} onSave={handleSave} platformAdmin={platformAdmin} currentCompanyId={membership?.companyId} />}
+      {dialogType && <EntryDialog key={`${dialogType}-${editingClient?.id || editingService?.id || "new"}`} type={dialogType} services={data.services} clients={data.clients} client={dialogType === "client" || dialogType === "contract" ? editingClient : null} service={dialogType === "service" ? editingService : null} onClose={() => { setDialogType(""); setEditingClient(null); setEditingService(null); }} onSave={handleSave} platformAdmin={platformAdmin} currentCompanyId={membership?.companyId} />}
       {viewingClient && <ClientDetailsDialog key={viewingClient.id} client={viewingClient} onClose={() => setViewingClientId(null)} reminderAccess={businessAccess.editFinance && membership?.companyId ? { companyId: membership.companyId, userId: user.uid } : null} />}
       {profileDialogOpen && <ProfilePhotoDialog photoUrl={profile.photoUrl} onClose={() => setProfileDialogOpen(false)} onSave={handleProfilePhotoSave} />}
       {editingMember && <MemberEditDialog key={editingMember.authUid} member={editingMember} onClose={() => setEditingMember(null)} onSave={handleTeamMemberSave} />}

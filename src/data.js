@@ -221,9 +221,10 @@ const RENEWAL_WINDOW_DAYS = 10;
 const CLIENT_CANCELLED = "CANCELADO";
 const CLIENT_EXPIRED = "EXPIRADO";
 const CLIENT_ACTIVE = "ATIVO";
+const CLIENT_NO_SERVICE = "SEM SERVIÇO";
 
 export function getClientContracts(client) {
-  if (Array.isArray(client.contracts) && client.contracts.length) return client.contracts;
+  if (Array.isArray(client.contracts)) return client.contracts;
   return [{
     id: client.contractId || `legacy-${client.id}`,
     serviceId: client.serviceId || "",
@@ -233,6 +234,7 @@ export function getClientContracts(client) {
     entryAmount: Number(client.entryAmount || 0),
     renewal: client.renewal || "",
     status: client.status || CLIENT_ACTIVE,
+    ...(client.cancellationScheduledFor ? { cancellationScheduledFor: client.cancellationScheduledFor } : {}),
     revenueExclusions: client.revenueExclusions || [],
   }];
 }
@@ -257,12 +259,14 @@ export function getActiveClientServiceCount(clients) {
 export function withClientContracts(client, contracts) {
   const primary = contracts[0];
   const statuses = contracts.map((contract) => contract.status || getClientRenewalStatus(contract));
-  const status = statuses.length === 1
-    ? statuses[0]
-    : statuses.includes(CLIENT_ACTIVE)
-      ? CLIENT_ACTIVE
-      : statuses.find((value) => value.startsWith("PRAZO "))
-        || (statuses.includes(CLIENT_EXPIRED) ? CLIENT_EXPIRED : statuses[0] || CLIENT_ACTIVE);
+  const status = statuses.length === 0
+    ? CLIENT_NO_SERVICE
+    : statuses.length === 1
+      ? statuses[0]
+      : statuses.includes(CLIENT_ACTIVE)
+        ? CLIENT_ACTIVE
+        : statuses.find((value) => value.startsWith("PRAZO "))
+          || (statuses.includes(CLIENT_EXPIRED) ? CLIENT_EXPIRED : statuses[0] || CLIENT_ACTIVE);
   return {
     ...client,
     contracts,
@@ -297,11 +301,13 @@ function daysUntilRenewal(renewal, today = new Date()) {
 export function getClientStatusChoices(contract, editing) {
   if (!editing) return [CLIENT_ACTIVE];
   const current = contract?.status || CLIENT_ACTIVE;
-  return [current, isCancelledClient(contract || {}) ? CLIENT_ACTIVE : CLIENT_CANCELLED];
+  return isCancelledClient(contract || {}) ? [current, CLIENT_ACTIVE] : [current];
 }
 
 export function getClientRenewalStatus(client, today = new Date()) {
   if (isCancelledClient(client)) return CLIENT_CANCELLED;
+  const cancellationDays = daysUntilRenewal(client.cancellationScheduledFor, today);
+  if (cancellationDays !== null && cancellationDays <= 0) return CLIENT_CANCELLED;
   if (isInactiveClient(client)) return "Inativo";
   if (String(client.status || "").toLocaleUpperCase("pt-BR") === CLIENT_EXPIRED) return CLIENT_EXPIRED;
   const days = daysUntilRenewal(client.renewal, today);
@@ -488,7 +494,7 @@ function addMonth(dateString) {
 }
 
 export function isRenewalDue(client, today = new Date()) {
-  if (isCancelledClient(client) || isInactiveClient(client)) return false;
+  if (isCancelledClient(client) || isInactiveClient(client) || client.cancellationScheduledFor) return false;
   if (String(client.status || "").toLocaleUpperCase("pt-BR") === CLIENT_EXPIRED) return true;
   const days = daysUntilRenewal(client.renewal, today);
   return days !== null && days <= RENEWAL_WINDOW_DAYS;
@@ -554,6 +560,29 @@ export function confirmClientRenewal(data, clientId, contractId, today = new Dat
   };
   const updatedClient = withClientContracts(client, contracts.map((item, index) => index === contractIndex ? updatedContract : item));
   if (contractIndex === 0) updatedClient.revenueExclusions = updatedContract.revenueExclusions;
+  const clients = data.clients.map((item) => item.id === clientId ? updatedClient : item);
+  const transactions = syncClientRevenue(data.transactions, updatedClient, today);
+  return { ...data, clients, transactions };
+}
+
+export function setClientContractCancellation(data, clientId, contractId, cancelAtRenewal, today = new Date()) {
+  const client = data.clients.find((item) => item.id === clientId);
+  if (!client) throw new Error("O cliente não está mais cadastrado.");
+  const contracts = getClientContracts(client);
+  const contractIndex = contracts.findIndex((contract) => contract.id === contractId);
+  if (contractIndex < 0) throw new Error("O serviço selecionado não está mais vinculado ao cliente.");
+  const contract = contracts[contractIndex];
+  if (cancelAtRenewal && isCancelledClient(contract)) throw new Error("Este serviço já está cancelado.");
+  if (cancelAtRenewal && !contract.renewal) throw new Error("Defina a próxima renovação antes de agendar o cancelamento.");
+
+  const updatedContract = { ...contract };
+  if (cancelAtRenewal) {
+    updatedContract.cancellationScheduledFor = contract.renewal;
+  } else {
+    delete updatedContract.cancellationScheduledFor;
+    updatedContract.status = getClientRenewalStatus(updatedContract, today);
+  }
+  const updatedClient = withClientContracts(client, contracts.map((item, index) => index === contractIndex ? updatedContract : item));
   const clients = data.clients.map((item) => item.id === clientId ? updatedClient : item);
   const transactions = syncClientRevenue(data.transactions, updatedClient, today);
   return { ...data, clients, transactions };
@@ -661,7 +690,7 @@ export function getDateInDays(days) {
 // Avisos calculados a partir dos contratos da empresa, sem gravar no Firestore.
 export function getRenewalNotifications(clients, today = new Date()) {
   return clients.flatMap((client) => getClientContracts(client).flatMap((contract, index) => {
-    if (isCancelledClient(contract) || isInactiveClient(contract)) return [];
+    if (isCancelledClient(contract) || isInactiveClient(contract) || contract.cancellationScheduledFor) return [];
     const days = daysUntilRenewal(contract.renewal, today);
     if (days === null || days > RENEWAL_WINDOW_DAYS) return [];
     return [{
@@ -683,7 +712,7 @@ export function getUpcomingRenewals(clients, days = 10, today = new Date()) {
 
   return clients.flatMap((client) => getClientContracts(client)
     .filter((contract) => {
-      if (isCancelledClient(contract) || isInactiveClient(contract)) return false;
+      if (isCancelledClient(contract) || isInactiveClient(contract) || contract.cancellationScheduledFor) return false;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(contract.renewal || "")) return false;
       const [year, month, day] = contract.renewal.split("-").map(Number);
       const renewal = new Date(year, month - 1, day);

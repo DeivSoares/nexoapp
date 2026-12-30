@@ -19,6 +19,7 @@ import {
   isRenewalDue,
   removeClientRevenue,
   replaceClientContract,
+  setClientContractCancellation,
   syncClientRevenue,
   syncClientRenewalStatuses,
   updateServiceAndClients,
@@ -33,6 +34,55 @@ const client = {
   entryAmount: 500,
   renewal: "2026-11-15",
 };
+
+test("supports a client record without any service contract", () => {
+  const customer = withClientContracts({ ...client, contracts: undefined }, []);
+
+  assert.deepEqual(getClientContracts(customer), []);
+  assert.equal(customer.status, "SEM SERVIÇO");
+  assert.equal(customer.monthly, 0);
+  assert.equal(getActiveClientServiceCount([customer]), 0);
+});
+
+test("scheduled cancellation keeps the service active until renewal, then stops renewal", () => {
+  const today = new Date(2026, 9, 24);
+  const active = withClientContracts(client, [{
+    id: "contract-1",
+    plan: "Site",
+    status: "ATIVO",
+    monthly: 250,
+    entryAmount: 0,
+    renewal: "2026-11-15",
+  }]);
+  const data = { clients: [active], transactions: syncClientRevenue([], active, today) };
+  const scheduled = setClientContractCancellation(data, active.id, "contract-1", true, today);
+  const scheduledContract = getClientContracts(scheduled.clients[0])[0];
+  const beforeRenewal = scheduled.transactions.find((entry) => entry.revenueKind === "monthly");
+
+  assert.equal(scheduledContract.cancellationScheduledFor, "2026-11-15");
+  assert.equal(scheduledContract.status, "ATIVO");
+  assert.equal(beforeRenewal.status, "ATIVO");
+
+  const effective = syncClientRenewalStatuses(scheduled, new Date(2026, 10, 15));
+  assert.equal(getClientContracts(effective.clients[0])[0].status, "CANCELADO");
+  assert.equal(effective.transactions.find((entry) => entry.revenueKind === "monthly").status, "CANCELADO");
+  assert.equal(isRenewalDue(getClientContracts(effective.clients[0])[0], new Date(2026, 10, 15)), false);
+});
+
+test("cancellation can be undone before its scheduled renewal", () => {
+  const active = withClientContracts(client, [{
+    id: "contract-1",
+    plan: "Site",
+    status: "ATIVO",
+    monthly: 250,
+    renewal: "2026-11-15",
+  }]);
+  const scheduled = setClientContractCancellation({ clients: [active], transactions: [] }, active.id, "contract-1", true, new Date(2026, 9, 24));
+  const restored = setClientContractCancellation(scheduled, active.id, "contract-1", false, new Date(2026, 9, 24));
+
+  assert.equal(getClientContracts(restored.clients[0])[0].cancellationScheduledFor, undefined);
+  assert.equal(getClientContracts(restored.clients[0])[0].status, "ATIVO");
+});
 
 test("editar o segundo serviço altera apenas seu contrato e sua cobrança", () => {
   const today = new Date(2026, 10, 1);
@@ -53,10 +103,10 @@ test("editar o segundo serviço altera apenas seu contrato e sua cobrança", () 
 
 test("o editor oferece Ativo para reativar contratos cancelados", () => {
   assert.deepEqual(getClientStatusChoices(null, false), ["ATIVO"]);
-  assert.deepEqual(getClientStatusChoices({status:"ATIVO"}, true), ["ATIVO", "CANCELADO"]);
+  assert.deepEqual(getClientStatusChoices({status:"ATIVO"}, true), ["ATIVO"]);
   assert.deepEqual(getClientStatusChoices({status:"CANCELADO"}, true), ["CANCELADO", "ATIVO"]);
   assert.deepEqual(getClientStatusChoices({status:"Cancelado"}, true), ["Cancelado", "ATIVO"]);
-  assert.deepEqual(getClientStatusChoices({status:"EXPIRADO"}, true), ["EXPIRADO", "CANCELADO"]);
+  assert.deepEqual(getClientStatusChoices({status:"EXPIRADO"}, true), ["EXPIRADO"]);
 });
 
 test("reativar reaplica a data de vencimento sem duplicar mensalidades nem reabrir pagamento", () => {
@@ -88,6 +138,7 @@ test("lists valid renewals from today through the next ten days in date order", 
     { id: "last-day", renewal: "2026-11-03" },
     { id: "cancelled", renewal: "2026-10-25", status: "CANCELADO" },
     { id: "inactive", renewal: "2026-10-25", status: "Inativo" },
+    { id: "scheduled-cancellation", renewal: "2026-10-25", cancellationScheduledFor: "2026-10-25", status: "ATIVO" },
     { id: "today", renewal: "2026-10-24" },
     { id: "outside-after", renewal: "2026-11-04" },
     { id: "invalid", renewal: "2026-10-32" },
@@ -458,6 +509,7 @@ test("avisos de renovação incluem vencidos, hoje e o limite de 10 dias por con
     { id: "far", renewal: "2026-12-16", status: "ATIVO" },
     { id: "cancelled", renewal: "2026-12-05", status: "CANCELADO" },
     { id: "inactive", renewal: "2026-12-05", status: "Inativo" },
+    { id: "scheduled-cancellation", renewal: "2026-12-05", cancellationScheduledFor: "2026-12-05", status: "ATIVO" },
     { id: "invalid", renewal: "2026-11-31", status: "ATIVO" },
     { id: "missing", status: "ATIVO" },
   ];

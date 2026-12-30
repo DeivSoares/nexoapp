@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { onAuthStateChanged, signInWithEmailAndPassword } from "firebase/auth";
 import { firebaseAuth, firebaseConfigured } from "./firebase.js";
 import { usernameToFirebaseEmail } from "./auth.js";
+import { legalUrl, LegalLinks, saveTermsAcceptance } from "./Legal.jsx";
 import ascendMark from "./assets/ascend-mark.svg";
 
 const appRoot = import.meta.env.BASE_URL;
@@ -46,6 +47,15 @@ export default function Login() {
     setLoading(true);
 
     try {
+      saveTermsAcceptance();
+    } catch (storageError) {
+      console.error("Não foi possível registrar o aceite local dos termos.", storageError);
+      setError("Não foi possível registrar seu aceite neste navegador. Habilite o armazenamento local e tente novamente.");
+      setLoading(false);
+      return;
+    }
+
+    try {
       const email = usernameToFirebaseEmail(username, import.meta.env.VITE_FIREBASE_PROJECT_ID);
       await signInWithEmailAndPassword(firebaseAuth, email, password);
       window.location.replace(appRoot);
@@ -88,13 +98,17 @@ export default function Login() {
                 <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"} aria-pressed={showPassword}>{showPassword ? "Ocultar" : "Mostrar"}</button>
               </span>
             </label>
+            <label className="login-consent">
+              <input type="checkbox" required />
+              <span>Li e aceito os <a href={`${legalUrl}#termos`} target="_blank" rel="noreferrer">Termos de Uso</a> e li a <a href={`${legalUrl}#privacidade`} target="_blank" rel="noreferrer">Política de Privacidade</a>.</span>
+            </label>
             {error && <p className="login-error" role="alert">{error}</p>}
             <button className="button button-primary login-submit" type="submit" disabled={!firebaseConfigured || loading}>{loading ? "Entrando..." : "Entrar no Ascend"}</button>
           </form>
           <p className="login-access-note"><span aria-hidden="true">♙</span> O acesso é criado e gerenciado pelo administrador.</p>
           {!firebaseConfigured && <p className="login-setup-note">O Firebase ainda não foi configurado. O administrador precisa preencher as variáveis VITE_FIREBASE_* no arquivo .env.local e reiniciar o app.</p>}
         </div>
-        <footer className="login-footer">© {new Date().getFullYear()} Ascend Gestão</footer>
+        <footer className="login-footer"><span>© {new Date().getFullYear()} DvS Web · operação virtual · sem CNPJ</span><LegalLinks cancellation refund /></footer>
       </section>
     </main>
   );
